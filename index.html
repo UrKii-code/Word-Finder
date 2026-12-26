@@ -85,7 +85,7 @@
     </style>
   </head>
   <body class="bg-slate-50 text-slate-900 dark:bg-[#0b1120] dark:text-slate-100 antialiased">
-    <div id="root" data-app-mounted="false">
+    <div id="root" data-app-mounted="false" data-base-url="%BASE_URL%">
       <div id="wf-boot" role="status" aria-live="polite">
         <div id="wf-boot-card">
           <h1 id="wf-boot-title">Word Finder AI</h1>
@@ -107,6 +107,30 @@
         var root = document.getElementById('root');
         function isMounted() {
           return root && root.getAttribute('data-app-mounted') === 'true';
+        }
+        function getAppScopePath() {
+          var raw = (root && root.getAttribute('data-base-url')) || '';
+          if (!raw || raw.indexOf('%BASE_URL%') !== -1) {
+            return window.location.pathname.replace(/\/[^/]*$/, '/') || '/';
+          }
+          return raw.endsWith('/') ? raw : raw + '/';
+        }
+        function isWordFinderScope(scopeUrl) {
+          try {
+            var scopePath = new URL(scopeUrl, window.location.origin).pathname;
+            var appPath = getAppScopePath();
+            return scopePath === appPath;
+          } catch (e) {
+            return false;
+          }
+        }
+        function isWordFinderCache(cacheName) {
+          var appPath = getAppScopePath();
+          return (
+            cacheName.indexOf('wordfinder-') === 0 ||
+            cacheName.indexOf('wordfinder-ai') !== -1 ||
+            (appPath !== '/' && cacheName.indexOf(appPath) !== -1)
+          );
         }
         function showStartupError(detail) {
           if (isMounted()) return;
@@ -136,14 +160,22 @@
             if ('serviceWorker' in navigator) {
               tasks.push(
                 navigator.serviceWorker.getRegistrations().then(function (regs) {
-                  return Promise.all(regs.map(function (r) { return r.unregister(); }));
+                  return Promise.all(
+                    regs
+                      .filter(function (r) { return isWordFinderScope(r.scope); })
+                      .map(function (r) { return r.unregister(); })
+                  );
                 })
               );
             }
             if ('caches' in window) {
               tasks.push(
                 caches.keys().then(function (keys) {
-                  return Promise.all(keys.map(function (k) { return caches.delete(k); }));
+                  return Promise.all(
+                    keys
+                      .filter(isWordFinderCache)
+                      .map(function (k) { return caches.delete(k); })
+                  );
                 })
               );
             }

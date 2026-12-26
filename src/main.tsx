@@ -23,12 +23,21 @@ if (typeof window !== 'undefined' && 'serviceWorker' in navigator) {
       console.warn('Service worker registration failed:', err);
     }
   } else {
-    // Avoid stale service workers interfering with local dev or preview environments
+    // Avoid stale Word Finder service workers interfering with local dev or preview environments
+    const appBase = (import.meta.env.BASE_URL || '/').endsWith('/')
+      ? import.meta.env.BASE_URL || '/'
+      : `${import.meta.env.BASE_URL}/`;
     navigator.serviceWorker
       .getRegistrations()
       .then((regs) => {
         for (const reg of regs) {
-          reg.unregister().catch(() => {});
+          try {
+            if (new URL(reg.scope, window.location.origin).pathname === appBase) {
+              reg.unregister().catch(() => {});
+            }
+          } catch {
+            // Ignore malformed scope URLs
+          }
         }
       })
       .catch(() => {});

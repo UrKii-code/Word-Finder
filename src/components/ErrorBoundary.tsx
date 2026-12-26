@@ -44,14 +44,36 @@ export class ErrorBoundary extends React.Component<
   };
 
   private handleClearCacheAndReload = async (): Promise<void> => {
+    const appBase = (import.meta.env.BASE_URL || '/').endsWith('/')
+      ? import.meta.env.BASE_URL || '/'
+      : `${import.meta.env.BASE_URL}/`;
     try {
       if ('serviceWorker' in navigator) {
         const registrations = await navigator.serviceWorker.getRegistrations();
-        await Promise.all(registrations.map((reg) => reg.unregister()));
+        await Promise.all(
+          registrations
+            .filter((reg) => {
+              try {
+                return new URL(reg.scope, window.location.origin).pathname === appBase;
+              } catch {
+                return false;
+              }
+            })
+            .map((reg) => reg.unregister())
+        );
       }
       if ('caches' in window) {
         const keys = await caches.keys();
-        await Promise.all(keys.map((key) => caches.delete(key)));
+        await Promise.all(
+          keys
+            .filter(
+              (key) =>
+                key.startsWith('wordfinder-') ||
+                key.includes('wordfinder-ai') ||
+                (appBase !== '/' && key.includes(appBase))
+            )
+            .map((key) => caches.delete(key))
+        );
       }
     } catch {
       // Never block reload if cache API is unavailable

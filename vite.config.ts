@@ -65,19 +65,37 @@ export default defineConfig(({ command }) => {
           ],
         },
         workbox: {
+          cacheId: 'wordfinder-ai',
           globPatterns: ['**/*.{js,css,html,ico,png,svg,woff,woff2,json}'],
           maximumFileSizeToCacheInBytes: 6 * 1024 * 1024,
           cleanupOutdatedCaches: true,
           skipWaiting: true,
           clientsClaim: true,
-          navigateFallback: `${base}index.html`,
-          navigateFallbackDenylist: [/\/dictionaries\//, /\/api\//],
+          navigateFallback: null,
           runtimeCaching: [
+            {
+              urlPattern: ({ request, url }) =>
+                request.mode === 'navigate' &&
+                !url.pathname.includes('/dictionaries/') &&
+                !url.pathname.includes('/api/'),
+              handler: 'NetworkFirst',
+              options: {
+                cacheName: 'wordfinder-ai-html',
+                networkTimeoutSeconds: 3,
+                expiration: {
+                  maxEntries: 5,
+                  maxAgeSeconds: 60 * 60 * 24 * 7,
+                },
+                cacheableResponse: {
+                  statuses: [200],
+                },
+              },
+            },
             {
               urlPattern: /\/dictionaries\/.*\.(txt|json)$/i,
               handler: 'CacheFirst',
               options: {
-                cacheName: 'wordfinder-dictionaries',
+                cacheName: 'wordfinder-ai-dictionaries',
                 expiration: {
                   maxEntries: 10,
                   maxAgeSeconds: 60 * 60 * 24 * 90,
@@ -91,7 +109,7 @@ export default defineConfig(({ command }) => {
               urlPattern: /^https:\/\/fonts\.googleapis\.com\/.*/i,
               handler: 'CacheFirst',
               options: {
-                cacheName: 'google-fonts-cache',
+                cacheName: 'wordfinder-ai-google-fonts',
                 expiration: {
                   maxEntries: 10,
                   maxAgeSeconds: 60 * 60 * 24 * 365,
@@ -105,7 +123,7 @@ export default defineConfig(({ command }) => {
               urlPattern: /^https:\/\/fonts\.gstatic\.com\/.*/i,
               handler: 'CacheFirst',
               options: {
-                cacheName: 'gstatic-fonts-cache',
+                cacheName: 'wordfinder-ai-gstatic-fonts',
                 expiration: {
                   maxEntries: 10,
                   maxAgeSeconds: 60 * 60 * 24 * 365,

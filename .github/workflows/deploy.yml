@@ -57,8 +57,19 @@ jobs:
           test -f dist/dictionaries/scrabble.txt
           test -f dist/dictionaries/proper-abbrev.txt
           test -f dist/dictionaries/meta.json
-          grep -q '/Word-Finder/assets/' dist/index.html
+          if grep -q 'src/main\.tsx' dist/index.html; then
+            echo "ERROR: dist/index.html still references src/main.tsx!"
+            exit 1
+          fi
+          if grep -q '%BASE_URL%' dist/index.html; then
+            echo "ERROR: dist/index.html still contains unreplaced %BASE_URL%!"
+            exit 1
+          fi
+          grep -qE 'src="/Word-Finder/assets/index-[^"]+\.js"' dist/index.html
+          grep -qE 'href="/Word-Finder/assets/index-[^"]+\.css"' dist/index.html
+          grep -q 'href="/Word-Finder/manifest\.webmanifest"' dist/index.html
           grep -q '"/Word-Finder/"' dist/manifest.webmanifest
+          grep -q 'wordfinder-ai' dist/sw.js
 
       - name: Setup GitHub Pages
         uses: actions/configure-pages@v5
