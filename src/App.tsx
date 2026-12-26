@@ -27,6 +27,7 @@ import {
 } from './services/storage.ts';
 import { createThumbnailDataUrl } from './services/imageProcessing.ts';
 import { solverClient } from './engine/solverClient.ts';
+import { createLevel89Board } from './engine/hexGeometry.ts';
 import { useOnlineStatus } from './hooks/useOnlineStatus.ts';
 import { HomeView } from './components/HomeView.tsx';
 import { ScannerView } from './components/ScannerView.tsx';
@@ -35,6 +36,18 @@ import { HistoryView } from './components/HistoryView.tsx';
 import { SettingsView } from './components/SettingsView.tsx';
 
 function createEmptyPuzzle(mode: GameMode): PuzzleInput {
+  if (mode === 'hex-sliding') {
+    const board = createLevel89Board();
+    return {
+      gameMode: mode,
+      letters: board.tiles.map((t) => t.letter).join(''),
+      grid: [],
+      rows: 4,
+      cols: 5,
+      hexBoard: board,
+      targetWordLength: board.targetWordLength ?? 8,
+    };
+  }
   if (mode === 'boggle') {
     return {
       gameMode: mode,
@@ -142,6 +155,7 @@ export default function App() {
         commonWordsOnly: effectiveSettings.commonWordsOnly,
         excludeProperAndAbbrevs: effectiveSettings.excludeProperAndAbbrevs,
         dictionary: effectiveSettings.dictionary,
+        targetWordLength: puzzle.targetWordLength ?? puzzle.hexBoard?.targetWordLength ?? null,
       });
 
       setSolvedPuzzle(puzzle);
@@ -164,6 +178,8 @@ export default function App() {
         grid: puzzle.grid,
         rows: puzzle.rows,
         cols: puzzle.cols,
+        hexBoard: puzzle.hexBoard,
+        targetWordLength: puzzle.targetWordLength ?? puzzle.hexBoard?.targetWordLength ?? null,
         totalWords: output.stats.totalWords,
         longestWord: output.stats.longestWord,
         highestScore: output.stats.highestScore,
@@ -193,6 +209,8 @@ export default function App() {
       grid: sample.grid,
       rows: sample.rows,
       cols: sample.cols,
+      hexBoard: sample.hexBoard,
+      targetWordLength: sample.targetWordLength ?? sample.hexBoard?.targetWordLength ?? null,
       recognitionEngine: 'manual',
     };
     setSelectedMode(sample.gameMode);
@@ -209,6 +227,8 @@ export default function App() {
       grid: record.grid,
       rows: record.rows,
       cols: record.cols,
+      hexBoard: record.hexBoard,
+      targetWordLength: record.targetWordLength ?? record.hexBoard?.targetWordLength ?? null,
       recognitionConfidence: record.recognitionConfidence,
       recognitionEngine: record.recognitionEngine,
     };

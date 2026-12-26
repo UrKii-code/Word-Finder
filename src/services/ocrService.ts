@@ -98,6 +98,7 @@ export async function scanImageWithLocalOCR(
     );
 
     onProgress?.('Done', 100);
+    const isHexHint = hintMode === 'hex-sliding';
     return {
       gameMode,
       letters,
@@ -107,9 +108,11 @@ export async function scanImageWithLocalOCR(
       positions,
       confidence,
       notes:
-        letters.length > 0
-          ? 'Detected locally using offline OCR. Review and adjust any uncertain tiles before solving.'
-          : 'No clear letters were detected. Try cropping closer to the tiles or entering letters manually.',
+        isHexHint
+          ? 'Local OCR cannot detect exact staggered hexagon coordinates reliably. Use AI Vision for automatic hex detection, or place/edit the letters in the hexagonal board editor below.'
+          : letters.length > 0
+            ? 'Detected locally using offline OCR. Review and adjust any uncertain tiles before solving.'
+            : 'No clear letters were detected. Try cropping closer to the tiles or entering letters manually.',
       engine: 'local-ocr',
     };
   } finally {

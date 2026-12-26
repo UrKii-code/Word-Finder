@@ -1,10 +1,18 @@
-import type { DictionaryId, PuzzleInput, SolveOptions, SolveOutput, WordResult } from '../types.ts';
+import type {
+  DictionaryId,
+  HexBoardData,
+  PuzzleInput,
+  SolveOptions,
+  SolveOutput,
+  WordResult,
+} from '../types.ts';
 import {
   buildDictionaryIndex,
   findSpecificWordInGrid,
   solvePuzzle,
   type DictionaryIndex,
 } from '../engine/solver.ts';
+import { findSpecificWordInHexBoard } from '../engine/hexSolver.ts';
 
 type WorkerRequest =
   | { id: number; type: 'load'; dictionary: DictionaryId }
@@ -15,6 +23,13 @@ type WorkerRequest =
       grid: string[][];
       word: string;
       allowDiagonal: boolean;
+      dictionary: DictionaryId;
+    }
+  | {
+      id: number;
+      type: 'findHexWord';
+      hexBoard: HexBoardData;
+      word: string;
       dictionary: DictionaryId;
     };
 
@@ -92,6 +107,21 @@ self.onmessage = async (event: MessageEvent<WorkerRequest>) => {
     if (msg.type === 'findWord') {
       const idx = await ensureDictionary(msg.dictionary);
       const matches = findSpecificWordInGrid(msg.grid, msg.word, msg.allowDiagonal, idx);
+      const clean = msg.word.trim().toLowerCase().replace(/[^a-z]/g, '');
+      const reply: WorkerResponse = {
+        id: msg.id,
+        ok: true,
+        type: 'foundWord',
+        matches,
+        inDictionary: idx.wordSet.has(clean),
+      };
+      self.postMessage(reply);
+      return;
+    }
+
+    if (msg.type === 'findHexWord') {
+      const idx = await ensureDictionary(msg.dictionary);
+      const matches = findSpecificWordInHexBoard(msg.hexBoard, msg.word, idx);
       const clean = msg.word.trim().toLowerCase().replace(/[^a-z]/g, '');
       const reply: WorkerResponse = {
         id: msg.id,

@@ -43,12 +43,12 @@ export function saveSettings(settings: UserSettings): void {
 export function loadRecentModes(): GameMode[] {
   try {
     const raw = localStorage.getItem(RECENT_MODES_KEY);
-    if (!raw) return ['letter-wheel', 'boggle', 'scrabble'];
+    if (!raw) return ['hex-sliding', 'letter-wheel', 'boggle'];
     const parsed = JSON.parse(raw);
     if (Array.isArray(parsed)) return parsed.slice(0, 6) as GameMode[];
-    return ['letter-wheel', 'boggle', 'scrabble'];
+    return ['hex-sliding', 'letter-wheel', 'boggle'];
   } catch {
-    return ['letter-wheel', 'boggle', 'scrabble'];
+    return ['hex-sliding', 'letter-wheel', 'boggle'];
   }
 }
 

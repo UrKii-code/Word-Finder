@@ -17,6 +17,7 @@ interface SettingsViewProps {
 }
 
 const ALL_MODES: GameMode[] = [
+  'hex-sliding',
   'letter-wheel',
   'scrambled',
   'boggle',

@@ -1,8 +1,11 @@
 import React, { useMemo, useState } from 'react';
 import {
+  AlertTriangle,
   ArrowLeft,
   BookOpen,
   Check,
+  ChevronDown,
+  ChevronUp,
   Copy,
   Edit3,
   Loader2,
@@ -24,6 +27,7 @@ import {
 import { lookupWordDefinition } from '../services/definitionService.ts';
 import { solverClient } from '../engine/solverClient.ts';
 import { GridBoardVisual, LetterWheelVisual, ScrabbleRackVisual } from './LetterVisuals.tsx';
+import { HexBoardVisual } from './HexBoardVisual.tsx';
 
 interface ResultsViewProps {
   puzzle: PuzzleInput;
@@ -35,9 +39,9 @@ interface ResultsViewProps {
   onNewPuzzle: () => void;
 }
 
-type LengthFilter = 'all' | '2' | '3' | '4' | '5' | '6' | '7' | '8+';
+type LengthFilter = 'all' | '2' | '3' | '4' | '5' | '6' | '7' | '8' | '8+' | '9+';
 
-const LENGTH_TABS: Array<{ id: LengthFilter; label: string }> = [
+const STANDARD_LENGTH_TABS: Array<{ id: LengthFilter; label: string }> = [
   { id: 'all', label: 'All' },
   { id: '2', label: '2' },
   { id: '3', label: '3' },
@@ -48,6 +52,19 @@ const LENGTH_TABS: Array<{ id: LengthFilter; label: string }> = [
   { id: '8+', label: '8+' },
 ];
 
+const HEX_LENGTH_TABS: Array<{ id: LengthFilter; label: string }> = [
+  { id: 'all', label: 'All' },
+  { id: '3', label: '3' },
+  { id: '4', label: '4' },
+  { id: '5', label: '5' },
+  { id: '6', label: '6' },
+  { id: '7', label: '7' },
+  { id: '8', label: '8' },
+  { id: '9+', label: '9+' },
+];
+
+const TARGET_PRESETS = [3, 4, 5, 6, 7, 8];
+
 export const ResultsView: React.FC<ResultsViewProps> = ({
   puzzle,
   output,
@@ -57,17 +74,39 @@ export const ResultsView: React.FC<ResultsViewProps> = ({
   onEditPuzzle,
   onNewPuzzle,
 }) => {
+  const isHexMode = puzzle.gameMode === 'hex-sliding' && Boolean(puzzle.hexBoard);
   const isGridMode = puzzle.gameMode === 'boggle' || puzzle.gameMode === 'word-search';
+  const hasInteractiveBoard = isHexMode || isGridMode;
+
+  const initialTargetLength =
+    puzzle.targetWordLength ?? puzzle.hexBoard?.targetWordLength ?? null;
+
+  const [targetWordLength, setTargetWordLength] = useState<number | null>(initialTargetLength);
+  const [customTargetInput, setCustomTargetInput] = useState<string>(
+    initialTargetLength && initialTargetLength > 8 ? String(initialTargetLength) : ''
+  );
+  const [hexWordScope, setHexWordScope] = useState<'all' | 'common'>('all');
+  const [showBonusWords, setShowBonusWords] = useState(false);
+
   const [lengthFilter, setLengthFilter] = useState<LengthFilter>('all');
   const [sortBy, setSortBy] = useState<SortOption>(
     puzzle.gameMode === 'scrabble' ? 'score' : 'length'
   );
   const [query, setQuery] = useState('');
-  const [selectedWord, setSelectedWord] = useState<WordResult | null>(() =>
-    isGridMode && output.results.length > 0 ? output.results[0] : null
-  );
+  const [selectedWord, setSelectedWord] = useState<WordResult | null>(() => {
+    if (isHexMode && output.results.length > 0) {
+      if (initialTargetLength) {
+        const targetMatch =
+          output.results.find((w) => w.length === initialTargetLength && w.isCommon) ??
+          output.results.find((w) => w.length === initialTargetLength);
+        if (targetMatch) return targetMatch;
+      }
+      return output.results[0];
+    }
+    return isGridMode && output.results.length > 0 ? output.results[0] : null;
+  });
 
-  // Word Search specific-word finder
+  // Specific-word finder (Word Search & Hexagonal Sliding Word)
   const [targetQuery, setTargetQuery] = useState('');
   const [targetSearching, setTargetSearching] = useState(false);
   const [targetFeedback, setTargetFeedback] = useState<{
@@ -88,43 +127,101 @@ export const ResultsView: React.FC<ResultsViewProps> = ({
     message?: string;
   } | null>(null);
 
-  // Pagination cap per length group so huge lists stay buttery fast on Android
-  const [expandedLengths, setExpandedLengths] = useState<Set<number>>(new Set());
+  // Pagination cap per length group so huge lists stay buttery fast on mobile
+  const [expandedLengths, setExpandedLengths] = useState<Set<string>>(new Set());
 
   const favSet = useMemo(() => new Set(favourites.map((f) => f.word.toUpperCase())), [favourites]);
+  const lengthTabs = isHexMode ? HEX_LENGTH_TABS : STANDARD_LENGTH_TABS;
+
+  const matchesLengthFilter = (length: number, filter: LengthFilter): boolean => {
+    if (filter === 'all') return true;
+    if (filter === '8+') return length >= 8;
+    if (filter === '9+') return length >= 9;
+    return length === Number(filter);
+  };
+
+  const scopedResults = useMemo(() => {
+    if (!isHexMode || hexWordScope === 'all') return output.results;
+    return output.results.filter((item) => item.isCommon);
+  }, [isHexMode, hexWordScope, output.results]);
 
   const filtered = useMemo(() => {
     const q = query.trim().toUpperCase();
-    return output.results.filter((item) => {
+    return scopedResults.filter((item) => {
       if (q && !item.word.includes(q)) return false;
-      if (lengthFilter === 'all') return true;
-      if (lengthFilter === '8+') return item.length >= 8;
-      return item.length === Number(lengthFilter);
+      return matchesLengthFilter(item.length, lengthFilter);
     });
-  }, [output.results, query, lengthFilter]);
+  }, [scopedResults, query, lengthFilter]);
 
-  const sorted = useMemo(() => {
-    const copy = filtered.slice();
-    if (sortBy === 'score') {
-      copy.sort((a, b) => b.score - a.score || b.length - a.length || a.word.localeCompare(b.word));
-    } else if (sortBy === 'alpha') {
-      copy.sort((a, b) => a.word.localeCompare(b.word));
-    } else {
-      copy.sort((a, b) => b.length - a.length || b.score - a.score || a.word.localeCompare(b.word));
-    }
+  const sortList = (list: WordResult[], prioritizeCommon: boolean): WordResult[] => {
+    const copy = list.slice();
+    copy.sort((a, b) => {
+      if (prioritizeCommon && a.isCommon !== b.isCommon) {
+        return a.isCommon ? -1 : 1;
+      }
+      if (sortBy === 'score') {
+        return b.score - a.score || b.length - a.length || a.word.localeCompare(b.word);
+      }
+      if (sortBy === 'alpha') {
+        return a.word.localeCompare(b.word);
+      }
+      return b.length - a.length || b.score - a.score || a.word.localeCompare(b.word);
+    });
     return copy;
-  }, [filtered, sortBy]);
+  };
 
-  const groupedByLength = useMemo(() => {
+  const sorted = useMemo(
+    () => sortList(filtered, isHexMode),
+    [filtered, sortBy, isHexMode]
+  );
+
+  const groupWordsByLength = (list: WordResult[]) => {
     const groups = new Map<number, WordResult[]>();
-    for (const item of sorted) {
-      const list = groups.get(item.length);
-      if (list) list.push(item);
+    for (const item of list) {
+      const bucket = groups.get(item.length);
+      if (bucket) bucket.push(item);
       else groups.set(item.length, [item]);
     }
     const keys = Array.from(groups.keys()).sort((a, b) => b - a);
     return keys.map((len) => ({ length: len, words: groups.get(len)! }));
-  }, [sorted]);
+  };
+
+  const groupedByLength = useMemo(() => groupWordsByLength(sorted), [sorted]);
+
+  // Hex categorized sections: Target Answers, Other Valid Words (common), Bonus Words (uncommon)
+  const hexCategories = useMemo(() => {
+    if (!isHexMode) {
+      return {
+        targetAnswers: [] as WordResult[],
+        otherValidGroups: [] as Array<{ length: number; words: WordResult[] }>,
+        otherValidCount: 0,
+        bonusGroups: [] as Array<{ length: number; words: WordResult[] }>,
+        bonusCount: 0,
+      };
+    }
+
+    const targetAnswers: WordResult[] = [];
+    const otherValid: WordResult[] = [];
+    const bonus: WordResult[] = [];
+
+    for (const item of sorted) {
+      if (targetWordLength !== null && item.length === targetWordLength) {
+        targetAnswers.push(item);
+      } else if (item.isCommon) {
+        otherValid.push(item);
+      } else {
+        bonus.push(item);
+      }
+    }
+
+    return {
+      targetAnswers: sortList(targetAnswers, true),
+      otherValidGroups: groupWordsByLength(otherValid),
+      otherValidCount: otherValid.length,
+      bonusGroups: groupWordsByLength(bonus),
+      bonusCount: bonus.length,
+    };
+  }, [isHexMode, sorted, targetWordLength, sortBy]);
 
   const copyText = async (text: string): Promise<boolean> => {
     try {
@@ -181,32 +278,200 @@ export const ResultsView: React.FC<ResultsViewProps> = ({
     if (clean.length < 2) return;
     setTargetSearching(true);
     try {
-      const res = await solverClient.findWord(
-        puzzle.grid,
-        clean,
-        settings.allowDiagonal,
-        settings.dictionary
-      );
-      setTargetFeedback({
-        word: clean,
-        matches: res.matches,
-        inDictionary: res.inDictionary,
-      });
-      if (res.matches.length > 0) {
-        setSelectedWord(res.matches[0]);
+      const res =
+        isHexMode && puzzle.hexBoard
+          ? await solverClient.findHexWord(puzzle.hexBoard, clean, settings.dictionary)
+          : await solverClient.findWord(
+              puzzle.grid,
+              clean,
+              settings.allowDiagonal,
+              settings.dictionary
+            );
+      if (isHexMode && res.matches.length > 0) {
+        const primary = res.matches[0];
+        const bundled: WordResult = {
+          ...primary,
+          altHexPaths: res.matches
+            .slice(1)
+            .map((m) => m.hexPath)
+            .filter((p): p is string[] => Array.isArray(p) && p.length > 0),
+        };
+        setTargetFeedback({
+          word: clean,
+          matches: [bundled],
+          inDictionary: res.inDictionary,
+        });
+        setSelectedWord(bundled);
+      } else {
+        setTargetFeedback({
+          word: clean,
+          matches: res.matches,
+          inDictionary: res.inDictionary,
+        });
+        if (res.matches.length > 0) {
+          setSelectedWord(res.matches[0]);
+        }
       }
     } finally {
       setTargetSearching(false);
     }
   };
 
-  const toggleGroupExpand = (len: number) => {
+  const toggleGroupExpand = (key: string) => {
     setExpandedLengths((prev) => {
       const next = new Set(prev);
-      if (next.has(len)) next.delete(len);
-      else next.add(len);
+      if (next.has(key)) next.delete(key);
+      else next.add(key);
       return next;
     });
+  };
+
+  const handleApplyCustomTarget = (raw: string) => {
+    const digits = raw.replace(/[^0-9]/g, '').slice(0, 2);
+    setCustomTargetInput(digits);
+    const n = Number(digits);
+    if (n >= 2 && n <= 25) {
+      setTargetWordLength(n);
+    } else if (!digits) {
+      setTargetWordLength(null);
+    }
+  };
+
+  const renderWordRow = (item: WordResult) => {
+    const isSelected = selectedWord?.word === item.word;
+    const isFav = favSet.has(item.word);
+    const altCount = item.altHexPaths?.length ?? 0;
+
+    return (
+      <div
+        key={item.word}
+        className={`px-4 sm:px-5 py-2.5 flex items-center justify-between gap-3 transition-colors ${
+          isSelected
+            ? 'bg-blue-50/90 dark:bg-blue-950/35'
+            : 'hover:bg-slate-50 dark:hover:bg-slate-800/40'
+        }`}
+      >
+        <button
+          type="button"
+          onClick={() => {
+            if (hasInteractiveBoard) {
+              setSelectedWord(item);
+            } else {
+              handleOpenDefinition(item.word);
+            }
+          }}
+          className="flex-1 min-w-0 text-left py-1 flex items-center gap-2.5 sm:gap-3 min-h-[40px]"
+        >
+          <span className="font-display font-semibold text-base tracking-wide text-slate-900 dark:text-white truncate">
+            {item.word}
+            {item.usesWildcard && (
+              <span
+                className="ml-1 text-purple-500 dark:text-purple-400"
+                title="Uses a blank wildcard tile"
+              >
+                *
+              </span>
+            )}
+          </span>
+          <span className="text-xs font-mono text-slate-500 dark:text-slate-400 tabular-nums shrink-0">
+            {item.score} pts
+          </span>
+          {isHexMode && !item.isCommon && (
+            <span className="text-[11px] text-slate-400 dark:text-slate-500 shrink-0">
+              uncommon
+            </span>
+          )}
+          {isHexMode && altCount > 0 && (
+            <span className="hidden sm:inline text-[11px] font-mono text-blue-600/80 dark:text-blue-400/80 shrink-0 tabular-nums">
+              {altCount + 1} paths
+            </span>
+          )}
+          {item.directionLabel && (
+            <span className="hidden sm:inline text-xs text-slate-400 dark:text-slate-500 truncate">
+              · {item.directionLabel}
+            </span>
+          )}
+        </button>
+
+        <div className="flex items-center gap-0.5 shrink-0">
+          <button
+            type="button"
+            onClick={() => handleOpenDefinition(item.word)}
+            className="p-2 rounded-lg text-slate-400 hover:text-blue-600 dark:hover:text-blue-400 hover:bg-slate-100 dark:hover:bg-slate-800 min-h-[40px] min-w-[40px] flex items-center justify-center"
+            aria-label={`Definition of ${item.word}`}
+            title="View definition"
+          >
+            <BookOpen className="w-4 h-4" />
+          </button>
+          <button
+            type="button"
+            onClick={() => handleCopyOne(item.word)}
+            className="p-2 rounded-lg text-slate-400 hover:text-slate-900 dark:hover:text-white hover:bg-slate-100 dark:hover:bg-slate-800 min-h-[40px] min-w-[40px] flex items-center justify-center"
+            aria-label={`Copy ${item.word}`}
+            title="Copy word"
+          >
+            {copiedWord === item.word ? (
+              <Check className="w-4 h-4 text-emerald-500" />
+            ) : (
+              <Copy className="w-4 h-4" />
+            )}
+          </button>
+          <button
+            type="button"
+            onClick={() => onToggleFavourite(item)}
+            className={`p-2 rounded-lg hover:bg-slate-100 dark:hover:bg-slate-800 min-h-[40px] min-w-[40px] flex items-center justify-center ${
+              isFav
+                ? 'text-amber-500'
+                : 'text-slate-400 hover:text-amber-500'
+            }`}
+            aria-label={isFav ? `Remove ${item.word} from favourites` : `Save ${item.word} to favourites`}
+            title={isFav ? 'Remove favourite' : 'Save favourite'}
+          >
+            <Star className={`w-4 h-4 ${isFav ? 'fill-current' : ''}`} />
+          </button>
+        </div>
+      </div>
+    );
+  };
+
+  const renderLengthGroupCard = (
+    group: { length: number; words: WordResult[] },
+    keyPrefix: string
+  ) => {
+    const expandKey = `${keyPrefix}-${group.length}`;
+    const limit = expandedLengths.has(expandKey) ? group.words.length : 60;
+    const visible = group.words.slice(0, limit);
+    const remaining = group.words.length - visible.length;
+
+    return (
+      <div
+        key={expandKey}
+        className="rounded-3xl bg-white dark:bg-[#111a2e] border border-slate-200 dark:border-slate-800 overflow-hidden"
+      >
+        <div className="px-5 py-3.5 border-b border-slate-100 dark:border-slate-800 flex items-center justify-between">
+          <h3 className="font-display font-semibold text-slate-900 dark:text-white text-base">
+            {group.length} letters
+          </h3>
+          <span className="text-xs font-mono text-slate-500 dark:text-slate-400 tabular-nums">
+            {group.words.length} {group.words.length === 1 ? 'word' : 'words'}
+          </span>
+        </div>
+
+        <div className="divide-y divide-slate-100 dark:divide-slate-800/80">
+          {visible.map(renderWordRow)}
+        </div>
+
+        {remaining > 0 && (
+          <button
+            type="button"
+            onClick={() => toggleGroupExpand(expandKey)}
+            className="w-full py-3 text-xs font-semibold text-blue-600 dark:text-blue-400 hover:bg-slate-50 dark:hover:bg-slate-800/50 border-t border-slate-100 dark:border-slate-800 min-h-[44px]"
+          >
+            Show {remaining} more {group.length}-letter words
+          </button>
+        )}
+      </div>
+    );
   };
 
   return (
@@ -253,6 +518,25 @@ export const ResultsView: React.FC<ResultsViewProps> = ({
         </div>
       </div>
 
+      {/* Incomplete search warning (never silently truncate) */}
+      {output.incomplete && (
+        <div
+          role="alert"
+          className="rounded-2xl bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-800/70 px-4 py-3.5 flex items-start gap-3"
+        >
+          <AlertTriangle className="w-5 h-5 text-amber-600 dark:text-amber-400 shrink-0 mt-0.5" />
+          <div className="space-y-0.5 text-sm">
+            <div className="font-semibold text-amber-900 dark:text-amber-200">
+              Search reached safety limit (incomplete results)
+            </div>
+            <p className="text-xs text-amber-800 dark:text-amber-300/90 leading-relaxed">
+              {output.searchLimitNote ||
+                'The board graph was too dense to finish exhaustively within the search budget. Try increasing minimum word length or switching to Common words only.'}
+            </p>
+          </div>
+        </div>
+      )}
+
       {/* Summary stats strip (clean, unboxed typographic metrics) */}
       <div className="rounded-2xl bg-white dark:bg-[#111a2e] border border-slate-200 dark:border-slate-800 px-5 py-4 grid grid-cols-2 sm:grid-cols-4 gap-4 divide-y sm:divide-y-0 sm:divide-x divide-slate-100 dark:divide-slate-800">
         <div className="pt-0">
@@ -298,9 +582,9 @@ export const ResultsView: React.FC<ResultsViewProps> = ({
           <div className="rounded-3xl bg-white dark:bg-[#111a2e] border border-slate-200 dark:border-slate-800 p-5 space-y-4">
             <div className="flex items-center justify-between gap-2">
               <h2 className="font-display text-base font-semibold text-slate-900 dark:text-white">
-                Puzzle layout
+                {isHexMode ? 'Hexagonal sliding board' : 'Puzzle layout'}
               </h2>
-              {selectedWord && isGridMode && (
+              {selectedWord && hasInteractiveBoard && (
                 <button
                   type="button"
                   onClick={() => setSelectedWord(null)}
@@ -311,7 +595,13 @@ export const ResultsView: React.FC<ResultsViewProps> = ({
               )}
             </div>
 
-            {isGridMode ? (
+            {isHexMode && puzzle.hexBoard ? (
+              <HexBoardVisual
+                board={puzzle.hexBoard}
+                highlightPath={selectedWord?.hexPath ?? []}
+                altPaths={selectedWord?.altHexPaths ?? []}
+              />
+            ) : isGridMode ? (
               <GridBoardVisual
                 grid={puzzle.grid}
                 highlightPath={selectedWord?.path ?? []}
@@ -327,7 +617,7 @@ export const ResultsView: React.FC<ResultsViewProps> = ({
               </div>
             )}
 
-            {/* Selected Grid Word Callout */}
+            {/* Selected Grid Word Callout (Boggle / Word Search) */}
             {isGridMode && selectedWord && selectedWord.start && selectedWord.end && (
               <div className="pt-3 border-t border-slate-100 dark:border-slate-800 flex items-center justify-between gap-3">
                 <div className="min-w-0">
@@ -346,24 +636,51 @@ export const ResultsView: React.FC<ResultsViewProps> = ({
               </div>
             )}
 
-            {puzzle.gameMode === 'word-search' && (
+            {/* Selected Hex Word Summary */}
+            {isHexMode && selectedWord && (
+              <div className="pt-3 border-t border-slate-100 dark:border-slate-800 flex items-center justify-between gap-3">
+                <div className="min-w-0">
+                  <div className="flex items-center gap-2">
+                    <span className="font-display font-bold text-lg text-slate-900 dark:text-white truncate">
+                      {selectedWord.word}
+                    </span>
+                    <span className="text-xs text-slate-500 dark:text-slate-400 tabular-nums shrink-0">
+                      {selectedWord.length}L
+                    </span>
+                  </div>
+                  <div className="text-xs text-slate-500 dark:text-slate-400">
+                    {selectedWord.isCommon ? 'Common English word' : 'Uncommon dictionary word'}
+                    {selectedWord.altHexPaths && selectedWord.altHexPaths.length > 0
+                      ? ` · ${selectedWord.altHexPaths.length + 1} valid paths`
+                      : ' · 1 valid path'}
+                  </div>
+                </div>
+                <span className="font-mono text-sm font-semibold text-blue-600 dark:text-blue-400 tabular-nums shrink-0">
+                  {selectedWord.score} pts
+                </span>
+              </div>
+            )}
+
+            {(puzzle.gameMode === 'word-search' || isHexMode) && (
               <form
                 onSubmit={handleTargetWordSearch}
                 className="pt-3 border-t border-slate-100 dark:border-slate-800 space-y-2.5"
               >
                 <label
-                  htmlFor="target-ws-word"
+                  htmlFor="target-specific-word"
                   className="block text-xs font-semibold text-slate-700 dark:text-slate-300"
                 >
-                  Find a specific word in this grid
+                  {isHexMode
+                    ? 'Verify a specific sliding path'
+                    : 'Find a specific word in this grid'}
                 </label>
                 <div className="flex gap-2">
                   <input
-                    id="target-ws-word"
+                    id="target-specific-word"
                     type="text"
                     value={targetQuery}
                     onChange={(e) => setTargetQuery(e.target.value.toUpperCase().replace(/[^A-Z]/g, ''))}
-                    placeholder="e.g. PUZZLE"
+                    placeholder={isHexMode ? 'e.g. POET' : 'e.g. PUZZLE'}
                     className="flex-1 rounded-xl px-3.5 py-2.5 text-sm font-mono uppercase bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-slate-900 dark:text-white focus:border-blue-500 outline-none min-h-[44px]"
                   />
                   <button
@@ -371,26 +688,45 @@ export const ResultsView: React.FC<ResultsViewProps> = ({
                     disabled={targetSearching || targetQuery.trim().length < 2}
                     className="px-4 py-2.5 rounded-xl bg-purple-600 hover:bg-purple-500 disabled:opacity-50 text-white text-sm font-semibold min-h-[44px] whitespace-nowrap"
                   >
-                    {targetSearching ? 'Finding…' : 'Locate'}
+                    {targetSearching ? 'Finding…' : isHexMode ? 'Check' : 'Locate'}
                   </button>
                 </div>
                 {targetFeedback && (
                   <p className="text-xs text-slate-600 dark:text-slate-300 leading-relaxed">
                     {targetFeedback.matches.length > 0 ? (
-                      <>
-                        Found <span className="font-mono font-semibold">{targetFeedback.word}</span>{' '}
-                        {targetFeedback.matches.length === 1
-                          ? `going ${targetFeedback.matches[0].directionLabel}.`
-                          : `in ${targetFeedback.matches.length} positions.`}{' '}
-                        {!targetFeedback.inDictionary && (
-                          <span className="text-amber-600 dark:text-amber-400">
-                            (Not listed in current dictionary.)
-                          </span>
-                        )}
-                      </>
+                      isHexMode ? (
+                        <>
+                          Valid sliding path found for{' '}
+                          <span className="font-mono font-semibold">{targetFeedback.word}</span>
+                          {targetFeedback.matches[0].altHexPaths &&
+                          targetFeedback.matches[0].altHexPaths.length > 0
+                            ? ` (${targetFeedback.matches[0].altHexPaths.length + 1} paths available).`
+                            : '.'}{' '}
+                          {!targetFeedback.inDictionary && (
+                            <span className="text-amber-600 dark:text-amber-400">
+                              (Path exists, not listed in current dictionary.)
+                            </span>
+                          )}
+                        </>
+                      ) : (
+                        <>
+                          Found <span className="font-mono font-semibold">{targetFeedback.word}</span>{' '}
+                          {targetFeedback.matches.length === 1
+                            ? `going ${targetFeedback.matches[0].directionLabel}.`
+                            : `in ${targetFeedback.matches.length} positions.`}{' '}
+                          {!targetFeedback.inDictionary && (
+                            <span className="text-amber-600 dark:text-amber-400">
+                              (Not listed in current dictionary.)
+                            </span>
+                          )}
+                        </>
+                      )
                     ) : (
                       <>
-                        <span className="font-mono font-semibold">{targetFeedback.word}</span> was not found in a straight line in this grid.
+                        <span className="font-mono font-semibold">{targetFeedback.word}</span>{' '}
+                        {isHexMode
+                          ? 'has no physically valid sliding path on this board.'
+                          : 'was not found in a straight line in this grid.'}
                       </>
                     )}
                   </p>
@@ -455,16 +791,100 @@ export const ResultsView: React.FC<ResultsViewProps> = ({
               </div>
             </div>
 
+            {/* Hex-specific controls: Target Word Length + Common / All dictionary scope */}
+            {isHexMode && (
+              <div className="pt-3 border-t border-slate-100 dark:border-slate-800 space-y-3">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <span className="text-xs font-semibold text-slate-700 dark:text-slate-300">
+                    Target word length
+                    {puzzle.hexBoard?.detectedSlotCount &&
+                      puzzle.hexBoard.detectedSlotCount > 0 && (
+                        <span className="ml-1.5 font-normal text-slate-500 dark:text-slate-400">
+                          ({puzzle.hexBoard.detectedSlotCount} answer slots)
+                        </span>
+                      )}
+                  </span>
+                  <div className="inline-flex rounded-xl bg-slate-100 dark:bg-slate-800 p-0.5">
+                    <button
+                      type="button"
+                      onClick={() => setHexWordScope('all')}
+                      className={`px-2.5 py-1.5 rounded-[10px] text-xs font-semibold transition whitespace-nowrap ${
+                        hexWordScope === 'all'
+                          ? 'bg-white dark:bg-slate-900 text-slate-900 dark:text-white shadow-sm'
+                          : 'text-slate-600 dark:text-slate-400'
+                      }`}
+                    >
+                      All dictionary
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setHexWordScope('common')}
+                      className={`px-2.5 py-1.5 rounded-[10px] text-xs font-semibold transition whitespace-nowrap ${
+                        hexWordScope === 'common'
+                          ? 'bg-white dark:bg-slate-900 text-slate-900 dark:text-white shadow-sm'
+                          : 'text-slate-600 dark:text-slate-400'
+                      }`}
+                    >
+                      Common only
+                    </button>
+                  </div>
+                </div>
+
+                <div className="flex items-center gap-1.5 overflow-x-auto pb-1">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setTargetWordLength(null);
+                      setCustomTargetInput('');
+                    }}
+                    className={`px-3 py-1.5 rounded-xl text-xs font-semibold whitespace-nowrap shrink-0 min-h-[36px] ${
+                      targetWordLength === null
+                        ? 'bg-purple-600 text-white'
+                        : 'bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300 hover:bg-slate-200 dark:hover:bg-slate-700'
+                    }`}
+                  >
+                    Any
+                  </button>
+                  {TARGET_PRESETS.map((len) => {
+                    const active = targetWordLength === len;
+                    return (
+                      <button
+                        key={len}
+                        type="button"
+                        onClick={() => {
+                          setTargetWordLength(len);
+                          setCustomTargetInput('');
+                        }}
+                        className={`px-3 py-1.5 rounded-xl text-xs font-semibold whitespace-nowrap shrink-0 min-h-[36px] tabular-nums ${
+                          active
+                            ? 'bg-purple-600 text-white'
+                            : 'bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300 hover:bg-slate-200 dark:hover:bg-slate-700'
+                        }`}
+                      >
+                        {len}L
+                      </button>
+                    );
+                  })}
+                  <input
+                    type="text"
+                    inputMode="numeric"
+                    value={customTargetInput}
+                    onChange={(e) => handleApplyCustomTarget(e.target.value)}
+                    placeholder="Custom"
+                    aria-label="Custom target word length"
+                    className="w-[74px] px-2.5 py-1.5 rounded-xl text-xs font-mono text-center bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-slate-900 dark:text-white focus:border-purple-500 outline-none min-h-[36px] shrink-0"
+                  />
+                </div>
+              </div>
+            )}
+
             {/* Word length filters */}
             <div className="flex items-center gap-1.5 overflow-x-auto pb-1">
-              {LENGTH_TABS.map((tab) => {
+              {lengthTabs.map((tab) => {
                 const active = lengthFilter === tab.id;
-                const count =
-                  tab.id === 'all'
-                    ? output.results.length
-                    : tab.id === '8+'
-                      ? output.results.filter((w) => w.length >= 8).length
-                      : output.results.filter((w) => w.length === Number(tab.id)).length;
+                const count = scopedResults.filter((w) =>
+                  matchesLengthFilter(w.length, tab.id)
+                ).length;
                 return (
                   <button
                     key={tab.id}
@@ -486,136 +906,126 @@ export const ResultsView: React.FC<ResultsViewProps> = ({
             </div>
           </div>
 
-          {/* Results grouped by word length */}
-          {groupedByLength.length === 0 ? (
+          {/* Results area */}
+          {sorted.length === 0 ? (
             <div className="rounded-3xl bg-white dark:bg-[#111a2e] border border-slate-200 dark:border-slate-800 p-8 text-center space-y-2">
               <p className="font-display text-lg font-semibold text-slate-900 dark:text-white">
                 No matching words found
               </p>
               <p className="text-sm text-slate-500 dark:text-slate-400">
-                Try clearing your filter, lowering minimum word length, or switching to the Comprehensive dictionary in Settings.
+                {isHexMode && hexWordScope === 'common'
+                  ? 'Try switching back to All dictionary words or clearing your filter.'
+                  : 'Try clearing your filter, lowering minimum word length, or switching to the Comprehensive dictionary in Settings.'}
               </p>
+            </div>
+          ) : isHexMode ? (
+            <div className="space-y-5">
+              {/* 1. Target Answers */}
+              {targetWordLength !== null &&
+                (lengthFilter === 'all' || matchesLengthFilter(targetWordLength, lengthFilter)) && (
+                  <div className="space-y-2.5">
+                    <div className="rounded-3xl bg-white dark:bg-[#111a2e] border border-purple-200 dark:border-purple-800/70 overflow-hidden">
+                      <div className="px-5 py-3.5 border-b border-purple-100 dark:border-purple-900/50 bg-purple-50/60 dark:bg-purple-950/30 flex items-center justify-between gap-2">
+                        <h3 className="font-display font-semibold text-purple-950 dark:text-purple-100 text-base">
+                          Target Answers ({targetWordLength} letters)
+                        </h3>
+                        <span className="text-xs font-mono text-purple-700 dark:text-purple-300 tabular-nums">
+                          {hexCategories.targetAnswers.length}{' '}
+                          {hexCategories.targetAnswers.length === 1 ? 'word' : 'words'}
+                        </span>
+                      </div>
+                      {hexCategories.targetAnswers.length > 0 ? (
+                        <div className="divide-y divide-slate-100 dark:divide-slate-800/80">
+                          {hexCategories.targetAnswers
+                            .slice(
+                              0,
+                              expandedLengths.has('target-answers')
+                                ? hexCategories.targetAnswers.length
+                                : 60
+                            )
+                            .map(renderWordRow)}
+                        </div>
+                      ) : (
+                        <p className="px-5 py-4 text-sm text-slate-500 dark:text-slate-400">
+                          No valid {targetWordLength}-letter sliding paths were found in the current view.
+                        </p>
+                      )}
+                      {hexCategories.targetAnswers.length > 60 &&
+                        !expandedLengths.has('target-answers') && (
+                          <button
+                            type="button"
+                            onClick={() => toggleGroupExpand('target-answers')}
+                            className="w-full py-3 text-xs font-semibold text-purple-700 dark:text-purple-300 hover:bg-purple-50/50 dark:hover:bg-purple-950/20 border-t border-slate-100 dark:border-slate-800 min-h-[44px]"
+                          >
+                            Show {hexCategories.targetAnswers.length - 60} more target candidates
+                          </button>
+                        )}
+                    </div>
+                    <p className="px-1 text-xs text-slate-500 dark:text-slate-400 leading-relaxed">
+                      Every word above has a verified sliding path. Common English words are listed first, though not every dictionary word is guaranteed to be an accepted game answer.
+                    </p>
+                  </div>
+                )}
+
+              {/* 2. Other Valid Words (Common English words grouped by length) */}
+              {hexCategories.otherValidCount > 0 && (
+                <div className="space-y-3">
+                  <div className="px-1 flex items-baseline justify-between gap-2">
+                    <h2 className="font-display text-sm font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400">
+                      {targetWordLength !== null ? 'Other Valid Words' : 'Common Valid Words'}
+                    </h2>
+                    <span className="text-xs font-mono text-slate-400 tabular-nums">
+                      {hexCategories.otherValidCount} words
+                    </span>
+                  </div>
+                  <div className="space-y-4">
+                    {hexCategories.otherValidGroups.map((group) =>
+                      renderLengthGroupCard(group, 'hex-common')
+                    )}
+                  </div>
+                </div>
+              )}
+
+              {/* 3. Bonus Words (Uncommon dictionary-valid words) */}
+              {hexCategories.bonusCount > 0 && (
+                <div className="space-y-3">
+                  <button
+                    type="button"
+                    onClick={() => setShowBonusWords((v) => !v)}
+                    className="w-full px-5 py-3.5 rounded-2xl bg-white dark:bg-[#111a2e] border border-slate-200 dark:border-slate-800 hover:bg-slate-50 dark:hover:bg-slate-800/50 flex items-center justify-between gap-3 text-left min-h-[52px]"
+                  >
+                    <div>
+                      <div className="font-display font-semibold text-sm text-slate-900 dark:text-white">
+                        Bonus Words (Uncommon Dictionary)
+                      </div>
+                      <div className="text-xs text-slate-500 dark:text-slate-400">
+                        Valid sliding-path words that may count as bonus words depending on the game dictionary.
+                      </div>
+                    </div>
+                    <div className="flex items-center gap-2 shrink-0">
+                      <span className="text-xs font-mono text-slate-500 dark:text-slate-400 tabular-nums">
+                        {hexCategories.bonusCount}
+                      </span>
+                      {showBonusWords ? (
+                        <ChevronUp className="w-4 h-4 text-slate-400" />
+                      ) : (
+                        <ChevronDown className="w-4 h-4 text-slate-400" />
+                      )}
+                    </div>
+                  </button>
+                  {showBonusWords && (
+                    <div className="space-y-4">
+                      {hexCategories.bonusGroups.map((group) =>
+                        renderLengthGroupCard(group, 'hex-bonus')
+                      )}
+                    </div>
+                  )}
+                </div>
+              )}
             </div>
           ) : (
             <div className="space-y-4">
-              {groupedByLength.map((group) => {
-                const limit = expandedLengths.has(group.length) ? group.words.length : 60;
-                const visible = group.words.slice(0, limit);
-                const remaining = group.words.length - visible.length;
-
-                return (
-                  <div
-                    key={group.length}
-                    className="rounded-3xl bg-white dark:bg-[#111a2e] border border-slate-200 dark:border-slate-800 overflow-hidden"
-                  >
-                    <div className="px-5 py-3.5 border-b border-slate-100 dark:border-slate-800 flex items-center justify-between">
-                      <h3 className="font-display font-semibold text-slate-900 dark:text-white text-base">
-                        {group.length} letters
-                      </h3>
-                      <span className="text-xs font-mono text-slate-500 dark:text-slate-400 tabular-nums">
-                        {group.words.length} {group.words.length === 1 ? 'word' : 'words'}
-                      </span>
-                    </div>
-
-                    <div className="divide-y divide-slate-100 dark:divide-slate-800/80">
-                      {visible.map((item) => {
-                        const isSelected = selectedWord?.word === item.word;
-                        const isFav = favSet.has(item.word);
-                        return (
-                          <div
-                            key={item.word}
-                            className={`px-4 sm:px-5 py-2.5 flex items-center justify-between gap-3 transition-colors ${
-                              isSelected
-                                ? 'bg-blue-50/90 dark:bg-blue-950/35'
-                                : 'hover:bg-slate-50 dark:hover:bg-slate-800/40'
-                            }`}
-                          >
-                            <button
-                              type="button"
-                              onClick={() => {
-                                if (isGridMode) {
-                                  setSelectedWord(item);
-                                } else {
-                                  handleOpenDefinition(item.word);
-                                }
-                              }}
-                              className="flex-1 min-w-0 text-left py-1 flex items-center gap-3 min-h-[40px]"
-                            >
-                              <span className="font-display font-semibold text-base tracking-wide text-slate-900 dark:text-white truncate">
-                                {item.word}
-                                {item.usesWildcard && (
-                                  <span
-                                    className="ml-1 text-purple-500 dark:text-purple-400"
-                                    title="Uses a blank wildcard tile"
-                                  >
-                                    *
-                                  </span>
-                                )}
-                              </span>
-                              <span className="text-xs font-mono text-slate-500 dark:text-slate-400 tabular-nums shrink-0">
-                                {item.score} pts
-                              </span>
-                              {item.directionLabel && (
-                                <span className="hidden sm:inline text-xs text-slate-400 dark:text-slate-500 truncate">
-                                  · {item.directionLabel}
-                                </span>
-                              )}
-                            </button>
-
-                            <div className="flex items-center gap-0.5 shrink-0">
-                              <button
-                                type="button"
-                                onClick={() => handleOpenDefinition(item.word)}
-                                className="p-2 rounded-lg text-slate-400 hover:text-blue-600 dark:hover:text-blue-400 hover:bg-slate-100 dark:hover:bg-slate-800 min-h-[40px] min-w-[40px] flex items-center justify-center"
-                                aria-label={`Definition of ${item.word}`}
-                                title="View definition"
-                              >
-                                <BookOpen className="w-4 h-4" />
-                              </button>
-                              <button
-                                type="button"
-                                onClick={() => handleCopyOne(item.word)}
-                                className="p-2 rounded-lg text-slate-400 hover:text-slate-900 dark:hover:text-white hover:bg-slate-100 dark:hover:bg-slate-800 min-h-[40px] min-w-[40px] flex items-center justify-center"
-                                aria-label={`Copy ${item.word}`}
-                                title="Copy word"
-                              >
-                                {copiedWord === item.word ? (
-                                  <Check className="w-4 h-4 text-emerald-500" />
-                                ) : (
-                                  <Copy className="w-4 h-4" />
-                                )}
-                              </button>
-                              <button
-                                type="button"
-                                onClick={() => onToggleFavourite(item)}
-                                className={`p-2 rounded-lg hover:bg-slate-100 dark:hover:bg-slate-800 min-h-[40px] min-w-[40px] flex items-center justify-center ${
-                                  isFav
-                                    ? 'text-amber-500'
-                                    : 'text-slate-400 hover:text-amber-500'
-                                }`}
-                                aria-label={isFav ? `Remove ${item.word} from favourites` : `Save ${item.word} to favourites`}
-                                title={isFav ? 'Remove favourite' : 'Save favourite'}
-                              >
-                                <Star className={`w-4 h-4 ${isFav ? 'fill-current' : ''}`} />
-                              </button>
-                            </div>
-                          </div>
-                        );
-                      })}
-                    </div>
-
-                    {remaining > 0 && (
-                      <button
-                        type="button"
-                        onClick={() => toggleGroupExpand(group.length)}
-                        className="w-full py-3 text-xs font-semibold text-blue-600 dark:text-blue-400 hover:bg-slate-50 dark:hover:bg-slate-800/50 border-t border-slate-100 dark:border-slate-800 min-h-[44px]"
-                      >
-                        Show {remaining} more {group.length}-letter words
-                      </button>
-                    )}
-                  </div>
-                );
-              })}
+              {groupedByLength.map((group) => renderLengthGroupCard(group, 'std'))}
             </div>
           )}
         </section>

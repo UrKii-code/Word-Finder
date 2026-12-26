@@ -1,6 +1,21 @@
 import type { SamplePuzzle } from '../types.ts';
+import { createLevel89Board } from './hexGeometry.ts';
+
+const level89 = createLevel89Board();
 
 export const SAMPLE_PUZZLES: SamplePuzzle[] = [
+  {
+    id: 'sample-hex-level-89',
+    title: 'Level 89 · Hexagonal Sliding',
+    subtitle: '18 staggered tiles · 8-letter target',
+    gameMode: 'hex-sliding',
+    letters: level89.tiles.map((t) => t.letter).join(''),
+    grid: [],
+    rows: 4,
+    cols: 5,
+    hexBoard: level89,
+    targetWordLength: 8,
+  },
   {
     id: 'sample-wheel-stoner',
     title: 'Classic Letter Wheel',

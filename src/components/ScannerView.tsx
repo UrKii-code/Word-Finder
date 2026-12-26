@@ -18,6 +18,7 @@ import {
 import {
   GAME_MODE_META,
   type GameMode,
+  type HexBoardData,
   type PuzzleInput,
   type RecognitionResult,
   type UserSettings,
@@ -34,8 +35,10 @@ import {
   scanImageWithGemini,
   scanImageWithLocalOCR,
 } from '../services/ocrService.ts';
+import { createLevel89Board } from '../engine/hexGeometry.ts';
 import { ImageCropperModal } from './ImageCropperModal.tsx';
 import { LetterWheelVisual, ScrabbleRackVisual } from './LetterVisuals.tsx';
+import { HexBoardEditor } from './HexBoardVisual.tsx';
 
 interface ScannerViewProps {
   initialPuzzle: PuzzleInput;
@@ -47,6 +50,7 @@ interface ScannerViewProps {
 }
 
 const ALL_MODES: GameMode[] = [
+  'hex-sliding',
   'letter-wheel',
   'scrambled',
   'boggle',
@@ -96,6 +100,17 @@ export const ScannerView: React.FC<ScannerViewProps> = ({
   );
   const [rows, setRows] = useState<number>(Math.max(1, initialPuzzle.rows || 4));
   const [cols, setCols] = useState<number>(Math.max(1, initialPuzzle.cols || 4));
+  const [hexBoard, setHexBoard] = useState<HexBoardData>(
+    () => initialPuzzle.hexBoard ?? createLevel89Board()
+  );
+  const [targetWordLength, setTargetWordLength] = useState<number | null>(
+    initialPuzzle.targetWordLength ?? initialPuzzle.hexBoard?.targetWordLength ?? null
+  );
+  const [customTargetInput, setCustomTargetInput] = useState<string>(
+    initialPuzzle.targetWordLength && initialPuzzle.targetWordLength > 8
+      ? String(initialPuzzle.targetWordLength)
+      : ''
+  );
   const [bulkGridText, setBulkGridText] = useState('');
   const [showBulkPaste, setShowBulkPaste] = useState(false);
 
@@ -118,6 +133,8 @@ export const ScannerView: React.FC<ScannerViewProps> = ({
           cols: initialPuzzle.cols,
           grid: initialPuzzle.grid,
           positions: [],
+          hexBoard: initialPuzzle.hexBoard,
+          targetWordLength: initialPuzzle.targetWordLength ?? null,
           confidence: initialPuzzle.recognitionConfidence ?? 0,
           notes: '',
           engine: initialPuzzle.recognitionEngine,
@@ -137,13 +154,23 @@ export const ScannerView: React.FC<ScannerViewProps> = ({
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const streamRef = useRef<MediaStream | null>(null);
 
+  const isHexMode = gameMode === 'hex-sliding';
   const isGridMode = gameMode === 'boggle' || gameMode === 'word-search';
 
   // Sync when initialPuzzle changes (e.g. loading sample or history)
   useEffect(() => {
     setGameMode(initialPuzzle.gameMode);
     setLetters(initialPuzzle.letters);
-    if (initialPuzzle.gameMode === 'boggle' || initialPuzzle.gameMode === 'word-search') {
+    if (initialPuzzle.gameMode === 'hex-sliding') {
+      const board = initialPuzzle.hexBoard ?? createLevel89Board();
+      setHexBoard(board);
+      const tLen =
+        initialPuzzle.targetWordLength !== undefined
+          ? initialPuzzle.targetWordLength
+          : (board.targetWordLength ?? null);
+      setTargetWordLength(tLen);
+      setCustomTargetInput(tLen && tLen > 8 ? String(tLen) : '');
+    } else if (initialPuzzle.gameMode === 'boggle' || initialPuzzle.gameMode === 'word-search') {
       const r = Math.max(2, initialPuzzle.rows || initialPuzzle.grid.length || 4);
       const c = Math.max(2, initialPuzzle.cols || initialPuzzle.grid[0]?.length || 4);
       setRows(r);
@@ -164,6 +191,8 @@ export const ScannerView: React.FC<ScannerViewProps> = ({
         cols: initialPuzzle.cols,
         grid: initialPuzzle.grid,
         positions: [],
+        hexBoard: initialPuzzle.hexBoard,
+        targetWordLength: initialPuzzle.targetWordLength ?? null,
         confidence: initialPuzzle.recognitionConfidence ?? 0,
         notes: '',
         engine: initialPuzzle.recognitionEngine,
@@ -292,6 +321,15 @@ export const ScannerView: React.FC<ScannerViewProps> = ({
   const applyRecognitionResult = (res: RecognitionResult) => {
     setRecognition(res);
     setGameMode(res.gameMode);
+    if (res.targetWordLength && res.targetWordLength >= 2) {
+      setTargetWordLength(res.targetWordLength);
+      setCustomTargetInput(res.targetWordLength > 8 ? String(res.targetWordLength) : '');
+    }
+    if (res.gameMode === 'hex-sliding' && res.hexBoard && res.hexBoard.tiles.length > 0) {
+      setHexBoard(res.hexBoard);
+      setLetters(res.hexBoard.tiles.map((t) => t.letter).join(''));
+      return;
+    }
     if (res.gameMode === 'boggle' || res.gameMode === 'word-search') {
       const r = Math.max(2, Math.min(16, res.grid.length || res.rows || 4));
       const c = Math.max(
@@ -359,9 +397,18 @@ export const ScannerView: React.FC<ScannerViewProps> = ({
   };
 
   const switchMode = (nextMode: GameMode) => {
+    const nextIsHex = nextMode === 'hex-sliding';
     const nextIsGrid = nextMode === 'boggle' || nextMode === 'word-search';
     const prevIsGrid = gameMode === 'boggle' || gameMode === 'word-search';
     setGameMode(nextMode);
+    if (nextIsHex) {
+      if (hexBoard.tiles.length === 0) {
+        const preset = createLevel89Board();
+        setHexBoard(preset);
+        setTargetWordLength(preset.targetWordLength ?? 8);
+      }
+      return;
+    }
     if (nextIsGrid && !prevIsGrid) {
       const size = nextMode === 'word-search' ? 8 : 4;
       setRows(size);
@@ -419,12 +466,41 @@ export const ScannerView: React.FC<ScannerViewProps> = ({
     setBulkGridText('');
   };
 
-  const canSolve = isGridMode
-    ? grid.flat().filter((c) => c.length > 0).length >= 2
-    : letters.replace(/[^A-Z?]/g, '').length >= 2;
+  const canSolve = isHexMode
+    ? hexBoard.tiles.length >= 2
+    : isGridMode
+      ? grid.flat().filter((c) => c.length > 0).length >= 2
+      : letters.replace(/[^A-Z?]/g, '').length >= 2;
 
   const handleSolveClick = () => {
     if (!canSolve) return;
+
+    if (isHexMode) {
+      const updatedBoard: HexBoardData = {
+        ...hexBoard,
+        targetWordLength,
+      };
+      const flatHexLetters = updatedBoard.tiles.map((t) => t.letter).join('');
+      onSolve(
+        {
+          gameMode: 'hex-sliding',
+          letters: flatHexLetters,
+          grid: [],
+          rows: 4,
+          cols: 5,
+          hexBoard: updatedBoard,
+          targetWordLength,
+          imageDataUrl,
+          recognitionConfidence: recognition?.confidence,
+          recognitionEngine: recognition?.engine ?? 'manual',
+        },
+        {
+          minLength: targetWordLength ? Math.min(minLength, 3) : minLength,
+        }
+      );
+      return;
+    }
+
     const flatLetters = isGridMode
       ? grid.flat().join('').replace(/[^A-Z?]/g, '')
       : letters.toUpperCase().replace(/[^A-Z?]/g, '');
@@ -436,6 +512,7 @@ export const ScannerView: React.FC<ScannerViewProps> = ({
         grid: isGridMode ? grid : [flatLetters.split('')],
         rows: isGridMode ? rows : 1,
         cols: isGridMode ? cols : Math.max(1, flatLetters.length),
+        targetWordLength,
         imageDataUrl,
         recognitionConfidence: recognition?.confidence,
         recognitionEngine: recognition?.engine ?? 'manual',
@@ -713,8 +790,16 @@ export const ScannerView: React.FC<ScannerViewProps> = ({
               </p>
             </div>
 
-            {/* Letter Input vs Grid Editor */}
-            {isGridMode ? (
+            {/* Hexagonal Editor vs Grid Editor vs Letter Input */}
+            {isHexMode ? (
+              <HexBoardEditor
+                board={hexBoard}
+                onChange={(next) => {
+                  setHexBoard(next);
+                  setLetters(next.tiles.map((t) => t.letter).join(''));
+                }}
+              />
+            ) : isGridMode ? (
               <div className="space-y-4">
                 <div className="flex flex-wrap items-center justify-between gap-3">
                   <div className="flex items-center gap-2">
@@ -912,46 +997,108 @@ export const ScannerView: React.FC<ScannerViewProps> = ({
             )}
 
             {/* Quick rule controls */}
-            <div className="pt-4 border-t border-slate-100 dark:border-slate-800 flex flex-wrap items-center gap-x-6 gap-y-3 text-sm">
-              <div className="flex items-center gap-2">
-                <label htmlFor="min-len-quick" className="text-slate-600 dark:text-slate-300 text-xs font-medium">
-                  Min length
-                </label>
-                <select
-                  id="min-len-quick"
-                  value={minLength}
-                  onChange={(e) => setMinLength(Number(e.target.value))}
-                  className="rounded-lg px-2.5 py-1.5 text-xs font-mono font-semibold bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-slate-900 dark:text-white"
-                >
-                  {[2, 3, 4, 5, 6].map((n) => (
-                    <option key={n} value={n}>
-                      {n} letters
-                    </option>
-                  ))}
-                </select>
-              </div>
-
-              {isGridMode ? (
-                <label className="inline-flex items-center gap-2 cursor-pointer select-none text-xs font-medium text-slate-700 dark:text-slate-300 min-h-[36px]">
-                  <input
-                    type="checkbox"
-                    checked={allowDiagonal}
-                    onChange={(e) => setAllowDiagonal(e.target.checked)}
-                    className="w-4 h-4 rounded accent-blue-600"
-                  />
-                  <span>Allow diagonals</span>
-                </label>
-              ) : (
-                <label className="inline-flex items-center gap-2 cursor-pointer select-none text-xs font-medium text-slate-700 dark:text-slate-300 min-h-[36px]">
-                  <input
-                    type="checkbox"
-                    checked={allowReuse}
-                    onChange={(e) => setAllowReuse(e.target.checked)}
-                    className="w-4 h-4 rounded accent-blue-600"
-                  />
-                  <span>Allow repeated letters</span>
-                </label>
+            <div className="pt-4 border-t border-slate-100 dark:border-slate-800 space-y-4">
+              {isHexMode && (
+                <div className="space-y-2">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-xs font-semibold text-slate-700 dark:text-slate-200">
+                      Target word length
+                    </span>
+                    {hexBoard.detectedSlotCount ? (
+                      <span className="text-[11px] font-mono text-slate-500 dark:text-slate-400">
+                        Detected {hexBoard.detectedSlotCount} answer slots
+                      </span>
+                    ) : null}
+                  </div>
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    {[null, 3, 4, 5, 6, 7, 8].map((val) => {
+                      const active = targetWordLength === val && !customTargetInput;
+                      return (
+                        <button
+                          key={val === null ? 'any' : val}
+                          type="button"
+                          onClick={() => {
+                            setTargetWordLength(val);
+                            setCustomTargetInput('');
+                          }}
+                          className={`px-3 py-1.5 rounded-lg text-xs font-semibold border transition min-h-[34px] whitespace-nowrap ${
+                            active
+                              ? 'bg-purple-600 text-white border-purple-500'
+                              : 'bg-slate-50 dark:bg-slate-900 text-slate-700 dark:text-slate-300 border-slate-200 dark:border-slate-700 hover:border-slate-400'
+                          }`}
+                        >
+                          {val === null ? 'Any' : `${val}L`}
+                        </button>
+                      );
+                    })}
+                    <input
+                      type="number"
+                      min={2}
+                      max={18}
+                      value={customTargetInput}
+                      onChange={(e) => {
+                        const raw = e.target.value;
+                        setCustomTargetInput(raw);
+                        const num = parseInt(raw, 10);
+                        if (Number.isFinite(num) && num >= 2 && num <= 18) {
+                          setTargetWordLength(num);
+                        } else if (!raw) {
+                          setTargetWordLength(null);
+                        }
+                      }}
+                      placeholder="Custom"
+                      aria-label="Custom target word length"
+                      className="w-20 px-2.5 py-1.5 rounded-lg text-xs font-mono bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-slate-900 dark:text-white min-h-[34px]"
+                    />
+                  </div>
+                </div>
               )}
+
+              <div className="flex flex-wrap items-center gap-x-6 gap-y-3 text-sm">
+                <div className="flex items-center gap-2">
+                  <label htmlFor="min-len-quick" className="text-slate-600 dark:text-slate-300 text-xs font-medium">
+                    Min length
+                  </label>
+                  <select
+                    id="min-len-quick"
+                    value={minLength}
+                    onChange={(e) => setMinLength(Number(e.target.value))}
+                    className="rounded-lg px-2.5 py-1.5 text-xs font-mono font-semibold bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-slate-900 dark:text-white"
+                  >
+                    {[2, 3, 4, 5, 6].map((n) => (
+                      <option key={n} value={n}>
+                        {n} letters
+                      </option>
+                    ))}
+                  </select>
+                </div>
+
+                {isGridMode ? (
+                  <label className="inline-flex items-center gap-2 cursor-pointer select-none text-xs font-medium text-slate-700 dark:text-slate-300 min-h-[36px]">
+                    <input
+                      type="checkbox"
+                      checked={allowDiagonal}
+                      onChange={(e) => setAllowDiagonal(e.target.checked)}
+                      className="w-4 h-4 rounded accent-blue-600"
+                    />
+                    <span>Allow diagonals</span>
+                  </label>
+                ) : !isHexMode ? (
+                  <label className="inline-flex items-center gap-2 cursor-pointer select-none text-xs font-medium text-slate-700 dark:text-slate-300 min-h-[36px]">
+                    <input
+                      type="checkbox"
+                      checked={allowReuse}
+                      onChange={(e) => setAllowReuse(e.target.checked)}
+                      className="w-4 h-4 rounded accent-blue-600"
+                    />
+                    <span>Allow repeated letters</span>
+                  </label>
+                ) : (
+                  <span className="text-xs text-slate-500 dark:text-slate-400">
+                    Each tile used at most once · max 6 neighbours
+                  </span>
+                )}
+              </div>
             </div>
 
             <button

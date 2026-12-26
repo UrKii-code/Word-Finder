@@ -4,12 +4,14 @@ import path from 'path';
 import fs from 'fs';
 import http from 'http';
 import { GoogleGenAI } from '@google/genai';
+import { normalizeDetectedHexTiles } from './src/engine/hexGeometry.ts';
 
 const PORT = Number(process.env.PORT || 3000);
 const isProduction = process.env.NODE_ENV === 'production';
 
 const ALLOWED_IMAGE_MIMES = new Set(['image/jpeg', 'image/png', 'image/webp']);
 const VALID_GAME_MODES = new Set([
+  'hex-sliding',
   'letter-wheel',
   'scrambled',
   'boggle',
@@ -34,6 +36,16 @@ interface ScanPosition {
   confidence: number;
 }
 
+interface RawHexTileInput {
+  id?: string;
+  letter?: string;
+  x: number;
+  y: number;
+  col?: number;
+  row?: number;
+  confidence?: number;
+}
+
 interface ScanResultPayload {
   gameMode: string;
   letters: string;
@@ -41,6 +53,8 @@ interface ScanResultPayload {
   cols: number;
   grid: string[][];
   positions: ScanPosition[];
+  hexBoard?: ReturnType<typeof normalizeDetectedHexTiles>;
+  targetWordLength?: number | null;
   confidence: number;
   notes: string;
 }
@@ -50,29 +64,61 @@ const SCAN_RESPONSE_SCHEMA = {
   properties: {
     gameMode: {
       type: 'string',
-      enum: ['letter-wheel', 'scrambled', 'boggle', 'word-search', 'scrabble', 'custom'],
-      description: 'The most likely word game mode visible in the image.',
+      enum: [
+        'hex-sliding',
+        'letter-wheel',
+        'scrambled',
+        'boggle',
+        'word-search',
+        'scrabble',
+        'custom',
+      ],
+      description:
+        'The most likely word game mode visible in the image. Use hex-sliding for any staggered hexagonal sliding tile board.',
     },
     letters: {
       type: 'string',
       description:
-        'All detected game letters concatenated row by row in uppercase A-Z. Use ? for any blank/wildcard tile.',
+        'For non-hex games, detected game letters concatenated row by row in uppercase A-Z (use ? for blanks). For hex-sliding, leave empty or list tile letters.',
     },
     rows: {
       type: 'integer',
-      description: 'Number of rows in the detected letter arrangement. Use 1 for a rack, wheel, or single row of scrambled letters.',
+      description: 'Number of rows for rectangular grid modes (use 1 for rack/wheel).',
     },
     cols: {
       type: 'integer',
-      description: 'Number of columns in the detected letter arrangement.',
+      description: 'Number of columns for rectangular grid modes.',
     },
     grid: {
       type: 'array',
-      description: '2D array of uppercase single letters (or QU if a tile clearly displays Qu, or ? for blank).',
+      description: '2D array of uppercase single letters for rectangular grids (boggle / word-search). Empty for hex-sliding.',
       items: {
         type: 'array',
         items: { type: 'string' },
       },
+    },
+    hexTiles: {
+      type: 'array',
+      description:
+        'ONLY for hex-sliding boards: every playable hexagonal letter tile with exact center coordinates (x, y) normalized from 0 to 1000 relative to image width/height, column index, row index, and recognition confidence (0..1). Preserve staggered offsets and empty spaces. NEVER include answer slots, question marks, UI buttons, level numbers, coins, or ads.',
+      items: {
+        type: 'object',
+        properties: {
+          id: { type: 'string' },
+          letter: { type: 'string' },
+          x: { type: 'number' },
+          y: { type: 'number' },
+          col: { type: 'integer' },
+          row: { type: 'integer' },
+          confidence: { type: 'number' },
+        },
+        required: ['letter', 'x', 'y', 'confidence'],
+      },
+    },
+    targetWordLength: {
+      type: 'integer',
+      description:
+        'If the screenshot shows blank answer slots/boxes representing a single target word length (e.g. 8 empty boxes with ?), return that exact count. Otherwise return 0.',
     },
     positions: {
       type: 'array',
@@ -108,10 +154,69 @@ function sanitizeChar(raw: string): string {
   return match ? match[0] : '';
 }
 
-function normalizeScanResult(raw: Partial<ScanResultPayload>): ScanResultPayload {
-  const gameMode = typeof raw.gameMode === 'string' && VALID_GAME_MODES.has(raw.gameMode)
-    ? raw.gameMode
-    : 'scrambled';
+function normalizeScanResult(
+  raw: Partial<ScanResultPayload> & { hexTiles?: RawHexTileInput[]; targetWordLength?: number | null }
+): ScanResultPayload {
+  const gameMode =
+    typeof raw.gameMode === 'string' && VALID_GAME_MODES.has(raw.gameMode)
+      ? raw.gameMode
+      : Array.isArray(raw.hexTiles) && raw.hexTiles.length >= 3
+        ? 'hex-sliding'
+        : 'scrambled';
+
+  const detectedTargetLen =
+    typeof raw.targetWordLength === 'number' &&
+    Number.isFinite(raw.targetWordLength) &&
+    raw.targetWordLength >= 2 &&
+    raw.targetWordLength <= 20
+      ? Math.round(raw.targetWordLength)
+      : null;
+
+  const confidence = Math.min(
+    1,
+    Math.max(0, Number.isFinite(Number(raw.confidence)) ? Number(raw.confidence) : 0.8)
+  );
+
+  // Preserve hexagonal geometry and compute physical 6-neighbor adjacency graph!
+  if (gameMode === 'hex-sliding' && Array.isArray(raw.hexTiles) && raw.hexTiles.length > 0) {
+    const cleanHexInputs = raw.hexTiles
+      .slice(0, 80)
+      .map((t, idx) => ({
+        id:
+          typeof t?.id === 'string' && t.id.trim()
+            ? t.id.replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 24)
+            : `hex-${idx}`,
+        letter: sanitizeChar(String(t?.letter ?? '')),
+        x: Number(t?.x),
+        y: Number(t?.y),
+        col: typeof t?.col === 'number' && Number.isFinite(t.col) ? Math.round(t.col) : undefined,
+        row: typeof t?.row === 'number' && Number.isFinite(t.row) ? Math.round(t.row) : undefined,
+        confidence:
+          typeof t?.confidence === 'number' && Number.isFinite(t.confidence)
+            ? Math.min(1, Math.max(0, t.confidence))
+            : confidence,
+      }))
+      .filter((t) => t.letter.length > 0 && t.letter !== '?' && Number.isFinite(t.x) && Number.isFinite(t.y));
+
+    const hexBoard = normalizeDetectedHexTiles(cleanHexInputs, detectedTargetLen);
+    return {
+      gameMode: 'hex-sliding',
+      letters: hexBoard.tiles.map((t) => t.letter).join(''),
+      rows: 1,
+      cols: hexBoard.tiles.length,
+      grid: [],
+      positions: hexBoard.tiles.map((t, i) => ({
+        char: t.letter,
+        row: t.row ?? 0,
+        col: t.col ?? i,
+        confidence: t.confidence ?? confidence,
+      })),
+      hexBoard,
+      targetWordLength: detectedTargetLen,
+      confidence,
+      notes: typeof raw.notes === 'string' ? raw.notes.slice(0, 280) : '',
+    };
+  }
 
   const rawGrid = Array.isArray(raw.grid) ? raw.grid : [];
   let grid: string[][] = rawGrid
@@ -140,7 +245,6 @@ function normalizeScanResult(raw: Partial<ScanResultPayload>): ScanResultPayload
     : Math.max(1, letters.length);
 
   if (isGridMode && grid.length > 0) {
-    // Pad uneven rows slightly if OCR missed a trailing letter only visually—leave empty string filtered
     grid = grid.slice(0, 18).map((r) => r.slice(0, 18));
     letters = grid.flat().join('').replace(/[^A-Z?]/g, '');
   }
@@ -151,17 +255,15 @@ function normalizeScanResult(raw: Partial<ScanResultPayload>): ScanResultPayload
           char: sanitizeChar(String(p?.char ?? '')),
           row: Number.isFinite(Number(p?.row)) ? Math.max(0, Math.floor(Number(p.row))) : 0,
           col: Number.isFinite(Number(p?.col)) ? Math.max(0, Math.floor(Number(p.col))) : 0,
-          confidence: Math.min(1, Math.max(0, Number.isFinite(Number(p?.confidence)) ? Number(p.confidence) : 0.85)),
+          confidence: Math.min(
+            1,
+            Math.max(0, Number.isFinite(Number(p?.confidence)) ? Number(p.confidence) : 0.85)
+          ),
         }))
         .filter((p) => p.char.length > 0)
     : grid.flatMap((rowArr, r) =>
         rowArr.map((char, c) => ({ char, row: r, col: c, confidence: 0.85 }))
       );
-
-  const confidence = Math.min(
-    1,
-    Math.max(0, Number.isFinite(Number(raw.confidence)) ? Number(raw.confidence) : 0.8)
-  );
 
   return {
     gameMode,
@@ -170,6 +272,7 @@ function normalizeScanResult(raw: Partial<ScanResultPayload>): ScanResultPayload
     cols,
     grid,
     positions,
+    targetWordLength: detectedTargetLen,
     confidence,
     notes: typeof raw.notes === 'string' ? raw.notes.slice(0, 280) : '',
   };
@@ -254,15 +357,16 @@ async function createServer() {
           : 'Auto-detect which word game mode this image shows.';
 
       const systemInstruction =
-        'You are a precision OCR engine for English word games. ' +
-        'Extract ONLY the playable game letters, ignoring UI chrome, scores, timers, advertisements, word lists, keyboards, and menus. ' +
-        'For Letter Wheel (circular dial like Wordscapes), list each wheel letter once in clockwise order (rows=1). ' +
+        'You are a precision OCR and board-geometry engine for English word games. ' +
+        'Extract ONLY the playable letter tiles. Strictly IGNORE unrelated UI chrome, advertisements, level numbers, coin/currency counters, question marks, empty answer slots, buttons, hints, timers, keyboards, and decorative text. ' +
+        'For HEXAGONAL SLIDING WORD boards (staggered flat-top hexagons): set gameMode="hex-sliding", return every playable hex tile inside `hexTiles` with its exact single uppercase letter, exact center coordinates (x, y) normalized to 0..1000 relative to image width and height, and exact staggered column/row indices. NEVER flatten a hex board into a string or convert it into a rectangular grid. Carefully preserve missing tiles/empty gaps and vertical half-tile offsets. Also count any empty answer slots above the board (e.g. 8 question-mark boxes) and set `targetWordLength` to that exact number. ' +
+        'For Letter Wheel (circular dial), list each wheel letter once in clockwise order (rows=1). ' +
         'For Scrabble racks, list each tile left-to-right; represent blank tiles with "?". ' +
-        'For Boggle or Word Search grids, preserve exact row and column alignment; carefully double-check every row count, column count, and easily confused letters (I vs L vs T, O vs Q vs D, C vs G, M vs W, B vs E vs F). ' +
+        'For Boggle or Word Search grids, preserve exact row and column alignment; carefully double-check easily confused letters (I vs L vs T, O vs Q vs D, C vs G, M vs W, B vs E vs F, K vs R). ' +
         'Do NOT solve the puzzle or invent letters. Return clean structured JSON only.';
 
       const prompt =
-        `${modeHint} Detect the gameMode, letters, rows, cols, grid, positions with per-letter confidence (0..1), overall confidence (0..1), and a short notes field.`;
+        `${modeHint} Detect the gameMode, hexTiles (if hexagonal), targetWordLength (if empty answer slots are visible), letters/grid (for non-hex games), positions, confidence (0..1), and a short notes field.`;
 
       const interaction = await ai.interactions.create({
         model: 'gemini-helium',

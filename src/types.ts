@@ -1,4 +1,5 @@
 export type GameMode =
+  | 'hex-sliding'
   | 'letter-wheel'
   | 'scrambled'
   | 'boggle'
@@ -21,6 +22,25 @@ export interface GridPoint {
   col: number;
 }
 
+export interface HexTile {
+  id: string;
+  letter: string;
+  x: number;
+  y: number;
+  neighbors: string[];
+  col?: number;
+  row?: number;
+  confidence?: number;
+}
+
+export interface HexBoardData {
+  tiles: HexTile[];
+  layout: 'flat-top';
+  radius: number;
+  targetWordLength?: number | null;
+  detectedSlotCount?: number | null;
+}
+
 export interface RecognitionPosition {
   char: string;
   row: number;
@@ -35,6 +55,8 @@ export interface RecognitionResult {
   cols: number;
   grid: string[][];
   positions: RecognitionPosition[];
+  hexBoard?: HexBoardData;
+  targetWordLength?: number | null;
   confidence: number;
   notes: string;
   engine: 'gemini-vision' | 'local-ocr' | 'manual';
@@ -61,7 +83,7 @@ export const DEFAULT_SETTINGS: UserSettings = {
   excludeProperAndAbbrevs: true,
   allowRepeatedLetters: false,
   allowDiagonal: true,
-  defaultGameMode: 'letter-wheel',
+  defaultGameMode: 'hex-sliding',
 };
 
 export interface WordResult {
@@ -72,6 +94,8 @@ export interface WordResult {
   usesWildcard: boolean;
   wildcardIndices: number[];
   path?: GridPoint[];
+  hexPath?: string[];
+  altHexPaths?: string[][];
   start?: GridPoint;
   end?: GridPoint;
   direction?: WordDirectionCode;
@@ -86,6 +110,8 @@ export interface PuzzleInput {
   grid: string[][];
   rows: number;
   cols: number;
+  hexBoard?: HexBoardData;
+  targetWordLength?: number | null;
   imageDataUrl?: string;
   recognitionConfidence?: number;
   recognitionEngine?: 'gemini-vision' | 'local-ocr' | 'manual';
@@ -99,6 +125,7 @@ export interface SolveOptions {
   commonWordsOnly: boolean;
   excludeProperAndAbbrevs: boolean;
   dictionary: DictionaryId;
+  targetWordLength?: number | null;
 }
 
 export interface SolveStats {
@@ -109,12 +136,16 @@ export interface SolveStats {
   highestScore: number;
   durationMs: number;
   dictionarySize: number;
+  incomplete?: boolean;
+  searchLimitNote?: string;
 }
 
 export interface SolveOutput {
   results: WordResult[];
   stats: SolveStats;
   targetMatches?: WordResult[];
+  incomplete?: boolean;
+  searchLimitNote?: string;
 }
 
 export interface PuzzleHistoryRecord {
@@ -126,6 +157,8 @@ export interface PuzzleHistoryRecord {
   grid: string[][];
   rows: number;
   cols: number;
+  hexBoard?: HexBoardData;
+  targetWordLength?: number | null;
   totalWords: number;
   longestWord: string;
   highestScore: number;
@@ -166,12 +199,21 @@ export interface SamplePuzzle {
   grid: string[][];
   rows: number;
   cols: number;
+  hexBoard?: HexBoardData;
+  targetWordLength?: number | null;
 }
 
 export const GAME_MODE_META: Record<
   GameMode,
-  { label: string; shortLabel: string; description: string; isGrid: boolean }
+  { label: string; shortLabel: string; description: string; isGrid: boolean; isHex?: boolean }
 > = {
+  'hex-sliding': {
+    label: 'Hexagonal Sliding Word',
+    shortLabel: 'Hex Sliding',
+    description: 'Slide continuously between up to 6 neighbouring flat-top hexagons.',
+    isGrid: false,
+    isHex: true,
+  },
   'letter-wheel': {
     label: 'Letter Wheel',
     shortLabel: 'Wheel',

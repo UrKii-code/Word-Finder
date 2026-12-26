@@ -8,6 +8,7 @@ import type {
 } from '../types.ts';
 import { calculateWordScore } from './scoring.ts';
 import { computeLetterMask, WordTrie } from './trie.ts';
+import { solveHexBoard } from './hexSolver.ts';
 
 const CHAR_CODE_A = 97;
 
@@ -644,8 +645,15 @@ export function solvePuzzle(
 ): SolveOutput {
   const startTime = typeof performance !== 'undefined' ? performance.now() : Date.now();
   let results: WordResult[];
+  let incomplete = false;
+  let searchLimitNote: string | undefined;
 
-  if (puzzle.gameMode === 'boggle') {
+  if (puzzle.gameMode === 'hex-sliding' && puzzle.hexBoard) {
+    const hexOut = solveHexBoard(puzzle.hexBoard, index, options);
+    results = hexOut.results;
+    incomplete = hexOut.incomplete;
+    searchLimitNote = hexOut.searchLimitNote;
+  } else if (puzzle.gameMode === 'boggle') {
     results = solveBoggle(puzzle.grid, index, options);
   } else if (puzzle.gameMode === 'word-search') {
     results = solveWordSearch(puzzle.grid, index, options);
@@ -662,8 +670,15 @@ export function solvePuzzle(
   }
 
   const endTime = typeof performance !== 'undefined' ? performance.now() : Date.now();
+  const baseStats = buildStats(results, endTime - startTime, index.words.length);
   return {
     results,
-    stats: buildStats(results, endTime - startTime, index.words.length),
+    stats: {
+      ...baseStats,
+      incomplete,
+      searchLimitNote,
+    },
+    incomplete,
+    searchLimitNote,
   };
 }

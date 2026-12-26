@@ -1,4 +1,11 @@
-import type { DictionaryId, PuzzleInput, SolveOptions, SolveOutput, WordResult } from '../types.ts';
+import type {
+  DictionaryId,
+  HexBoardData,
+  PuzzleInput,
+  SolveOptions,
+  SolveOutput,
+  WordResult,
+} from '../types.ts';
 
 interface PendingRequest {
   resolve: (value: any) => void;
@@ -76,6 +83,20 @@ class SolverClient {
       grid,
       word,
       allowDiagonal,
+      dictionary,
+    });
+    return { matches: res.matches, inDictionary: res.inDictionary };
+  }
+
+  public async findHexWord(
+    hexBoard: HexBoardData,
+    word: string,
+    dictionary: DictionaryId
+  ): Promise<{ matches: WordResult[]; inDictionary: boolean }> {
+    const res = await this.request<{ matches: WordResult[]; inDictionary: boolean }>({
+      type: 'findHexWord',
+      hexBoard,
+      word,
       dictionary,
     });
     return { matches: res.matches, inDictionary: res.inDictionary };
