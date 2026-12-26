@@ -22,37 +22,43 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Setup Node.js
-        uses: actions/setup-node@v4
+      - name: Setup Bun
+        uses: oven-sh/setup-bun@v2
         with:
-          node-version: 22
-          cache: npm
+          bun-version: latest
 
       - name: Install dependencies
-        run: npm ci
+        run: bun install --frozen-lockfile
 
       - name: TypeScript check
-        run: npm run lint
+        run: bun run lint
 
       - name: Run automated tests
-        run: npm test
+        run: bun run test
 
       - name: Build for GitHub Pages
         env:
           VITE_BASE_PATH: /Word-Finder/
-        run: npm run build
+        run: bun run build
 
-      - name: Verify required dictionaries and assets exist in dist
+      - name: Verify production assets and dictionaries in dist
         run: |
           test -f dist/index.html
           test -f dist/manifest.webmanifest
+          test -f dist/sw.js
           test -f dist/icon.svg
+          test -f dist/pwa-192x192.png
+          test -f dist/pwa-512x512.png
+          test -f dist/pwa-maskable-512x512.png
+          test -f dist/apple-touch-icon.png
           test -f dist/dictionaries/common.txt
           test -f dist/dictionaries/standard.txt
           test -f dist/dictionaries/comprehensive.txt
           test -f dist/dictionaries/scrabble.txt
           test -f dist/dictionaries/proper-abbrev.txt
           test -f dist/dictionaries/meta.json
+          grep -q '/Word-Finder/assets/' dist/index.html
+          grep -q '"/Word-Finder/"' dist/manifest.webmanifest
 
       - name: Setup GitHub Pages
         uses: actions/configure-pages@v5

@@ -4,6 +4,12 @@ import App from './App.tsx';
 import { ErrorBoundary } from './components/ErrorBoundary.tsx';
 import './index.css';
 
+declare global {
+  interface Window {
+    __wfShowStartupError?: (detail?: string) => void;
+  }
+}
+
 if (typeof window !== 'undefined' && 'serviceWorker' in navigator) {
   if (import.meta.env.PROD) {
     try {
@@ -31,9 +37,19 @@ if (typeof window !== 'undefined' && 'serviceWorker' in navigator) {
 
 const rootEl = document.getElementById('root');
 if (rootEl) {
-  createRoot(rootEl).render(
-    <ErrorBoundary>
-      <App />
-    </ErrorBoundary>
-  );
+  try {
+    createRoot(rootEl).render(
+      <ErrorBoundary>
+        <App />
+      </ErrorBoundary>
+    );
+    rootEl.setAttribute('data-app-mounted', 'true');
+  } catch (err) {
+    const message =
+      err instanceof Error ? err.message : 'Word Finder AI failed to initialize.';
+    if (typeof window.__wfShowStartupError === 'function') {
+      window.__wfShowStartupError(message);
+    }
+    console.error('Startup error:', err);
+  }
 }
