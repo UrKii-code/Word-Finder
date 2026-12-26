@@ -1,0 +1,32 @@
+{
+  "version": "1.0.0",
+  "generatedAt": "2026-12-26",
+  "dictionaries": {
+    "common": {
+      "label": "Common English",
+      "description": "Everyday English words (SCOWL tiers 10–40)",
+      "license": "SCOWL / BSD-style Permissive",
+      "count": 45090,
+      "file": "/dictionaries/common.txt",
+      "bytes": 408943
+    },
+    "standard": {
+      "label": "Standard English",
+      "description": "Broad English vocabulary across US, UK, CA & AU (SCOWL 10–70)",
+      "license": "SCOWL / BSD-style Permissive",
+      "count": 115510,
+      "file": "/dictionaries/standard.txt",
+      "bytes": 1136606
+    },
+    "comprehensive": {
+      "label": "Comprehensive Game Dictionary",
+      "description": "Maximum valid words for Scrabble, Boggle & anagrams (Letterpress + SCOWL)",
+      "license": "MIT (an-array-of-english-words) + SCOWL",
+      "count": 277080,
+      "file": "/dictionaries/comprehensive.txt",
+      "bytes": 2838793
+    }
+  },
+  "properAbbrevCount": 51,
+  "stonerInComp": true
+}

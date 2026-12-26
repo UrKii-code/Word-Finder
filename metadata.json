@@ -1,0 +1,6 @@
+{
+  "name": "Word Finder AI",
+  "description": "Scan photos and screenshots of English word games, edit detected letters, and solve them offline with a fast dictionary-backed engine.",
+  "requestFramePermissions": ["camera"],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
