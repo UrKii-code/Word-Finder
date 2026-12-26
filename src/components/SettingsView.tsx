@@ -62,8 +62,12 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   const [confirmClear, setConfirmClear] = useState(false);
 
   useEffect(() => {
-    fetch('/dictionaries/meta.json')
-      .then((r) => (r.ok ? r.json() : null))
+    const base = import.meta.env.BASE_URL || '/';
+    fetch(`${base}dictionaries/meta.json`)
+      .then((r) => {
+        const ct = r.headers.get('content-type') || '';
+        return r.ok && ct.includes('application/json') ? r.json() : null;
+      })
       .then((data) => {
         if (data) setDictMeta(data as DictionaryMeta);
       })

@@ -5,6 +5,8 @@ export async function checkAiAvailability(): Promise<boolean> {
   try {
     const res = await fetch('/api/health', { method: 'GET' });
     if (!res.ok) return false;
+    const contentType = res.headers.get('content-type') || '';
+    if (!contentType.includes('application/json')) return false;
     const data = (await res.json()) as { aiConfigured?: boolean };
     return Boolean(data.aiConfigured);
   } catch {
@@ -29,6 +31,13 @@ export async function scanImageWithGemini(
     }),
   });
 
+  const contentType = res.headers.get('content-type') || '';
+  if (!contentType.includes('application/json')) {
+    throw new Error(
+      'AI Vision requires a backend server and is not available on static hosting. Please use Local OCR or enter letters manually.'
+    );
+  }
+
   const payload = await res.json().catch(() => ({}));
   if (!res.ok) {
     throw new Error(
@@ -40,27 +49,62 @@ export async function scanImageWithGemini(
   return payload as RecognitionResult;
 }
 
+function mapOcrStatusLabel(rawStatus: string): string {
+  const s = rawStatus.toLowerCase();
+  if (s.includes('loading tesseract') || s.includes('initializing tesseract') || s.includes('loading api')) {
+    return 'Loading OCR engine';
+  }
+  if (s.includes('loading language') || s.includes('downloading') || s.includes('initializing api')) {
+    return 'Downloading language data';
+  }
+  if (s.includes('recognizing')) {
+    return 'Recognizing letters';
+  }
+  return rawStatus;
+}
+
 export async function scanImageWithLocalOCR(
   dataUrl: string,
   hintMode: GameMode = 'scrambled',
   onProgress?: (status: string, pct: number) => void
 ): Promise<RecognitionResult> {
-  onProgress?.('Preparing image contrast...', 10);
+  onProgress?.('Preparing image contrast...', 8);
   const processedUrl = await preprocessForLocalOCR(dataUrl);
 
-  onProgress?.('Loading local OCR engine...', 22);
-  const tesseract = await import('tesseract.js');
+  onProgress?.('Loading OCR engine', 18);
+  let tesseract: typeof import('tesseract.js');
+  try {
+    tesseract = await import('tesseract.js');
+  } catch (err) {
+    onProgress?.('Scan failed', 0);
+    throw new Error(
+      err instanceof Error
+        ? `Could not load OCR engine: ${err.message}`
+        : 'Could not load OCR engine.'
+    );
+  }
 
-  const worker = await tesseract.createWorker('eng', 1, {
-    logger: (m: { status?: string; progress?: number }) => {
-      if (m.status && typeof m.progress === 'number') {
-        const pct = Math.min(95, Math.round(25 + m.progress * 70));
-        onProgress?.(m.status, pct);
-      }
-    },
-  });
+  let worker: Awaited<ReturnType<typeof tesseract.createWorker>>;
+  try {
+    worker = await tesseract.createWorker('eng', 1, {
+      logger: (m: { status?: string; progress?: number }) => {
+        if (m.status && typeof m.progress === 'number') {
+          const pct = Math.min(95, Math.round(20 + m.progress * 74));
+          onProgress?.(mapOcrStatusLabel(m.status), pct);
+        } else if (m.status) {
+          onProgress?.(mapOcrStatusLabel(m.status), 35);
+        }
+      },
+    });
+  } catch (err) {
+    onProgress?.('Scan failed', 0);
+    throw new Error(
+      'Could not initialize Local OCR (check internet connection on first use to download language data). You can still edit letters manually.'
+    );
+  }
 
   try {
+    onProgress?.('Recognizing letters', 62);
     await worker.setParameters({
       tessedit_char_whitelist: 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz?',
     });
@@ -71,13 +115,38 @@ export async function scanImageWithLocalOCR(
       .map((line: string) => line.toUpperCase().replace(/[^A-Z?]/g, ''))
       .filter((line: string) => line.length > 0);
 
+    const confidence = Math.min(1, Math.max(0, (data.confidence ?? 0) / 100));
+
+    // Preserve hexagonal mode strictly — never flatten a hexagonal board into a string
+    if (hintMode === 'hex-sliding') {
+      const detectedChars = rawLines.join('');
+      onProgress?.('Scan completed', 100);
+      return {
+        gameMode: 'hex-sliding',
+        letters: detectedChars,
+        rows: 4,
+        cols: 5,
+        grid: [],
+        positions: [],
+        confidence,
+        notes:
+          detectedChars.length > 0
+            ? `Local OCR read "${detectedChars.slice(0, 28)}"${detectedChars.length > 28 ? '…' : ''}, but cannot reliably detect exact staggered hexagon coordinates. Your hexagonal tile layout was preserved — please place or correct the letters on the hex board below.`
+            : 'Local OCR could not reliably read staggered hexagon tiles. Your hexagonal tile layout was preserved — try cropping closer or editing the tiles directly below.',
+        engine: 'local-ocr',
+      };
+    }
+
     const isGridHint = hintMode === 'boggle' || hintMode === 'word-search';
     let grid: string[][] = [];
     let gameMode: GameMode = hintMode;
 
     if (isGridHint && rawLines.length >= 2) {
       grid = rawLines.slice(0, 16).map((line) => line.slice(0, 16).split(''));
-    } else if (rawLines.length >= 3 && rawLines.every((l) => Math.abs(l.length - rawLines[0].length) <= 1)) {
+    } else if (
+      rawLines.length >= 3 &&
+      rawLines.every((l) => Math.abs(l.length - rawLines[0].length) <= 1)
+    ) {
       gameMode = rawLines.length <= 6 && rawLines[0].length <= 6 ? 'boggle' : 'word-search';
       grid = rawLines.map((line) => line.split(''));
     } else {
@@ -86,19 +155,18 @@ export async function scanImageWithLocalOCR(
     }
 
     const letters = grid.flat().join('');
-    const rows = gameMode === 'boggle' || gameMode === 'word-search' ? Math.max(1, grid.length) : 1;
+    const rows =
+      gameMode === 'boggle' || gameMode === 'word-search' ? Math.max(1, grid.length) : 1;
     const cols =
       gameMode === 'boggle' || gameMode === 'word-search'
         ? Math.max(1, grid.reduce((m, r) => Math.max(m, r.length), 0))
         : Math.max(1, letters.length);
 
-    const confidence = Math.min(1, Math.max(0, (data.confidence ?? 0) / 100));
     const positions = grid.flatMap((rowArr, r) =>
       rowArr.map((char, c) => ({ char, row: r, col: c, confidence }))
     );
 
-    onProgress?.('Done', 100);
-    const isHexHint = hintMode === 'hex-sliding';
+    onProgress?.('Scan completed', 100);
     return {
       gameMode,
       letters,
@@ -108,14 +176,15 @@ export async function scanImageWithLocalOCR(
       positions,
       confidence,
       notes:
-        isHexHint
-          ? 'Local OCR cannot detect exact staggered hexagon coordinates reliably. Use AI Vision for automatic hex detection, or place/edit the letters in the hexagonal board editor below.'
-          : letters.length > 0
-            ? 'Detected locally using offline OCR. Review and adjust any uncertain tiles before solving.'
-            : 'No clear letters were detected. Try cropping closer to the tiles or entering letters manually.',
+        letters.length > 0
+          ? 'Scan completed using Local OCR. Review and adjust any uncertain tiles before solving.'
+          : 'No clear letters were detected. Try cropping closer to the tiles or entering letters manually.',
       engine: 'local-ocr',
     };
+  } catch (err) {
+    onProgress?.('Scan failed', 0);
+    throw err;
   } finally {
-    await worker.terminate();
+    await worker.terminate().catch(() => {});
   }
 }

@@ -68,26 +68,39 @@ let dbPromise: Promise<IDBDatabase> | null = null;
 function openDB(): Promise<IDBDatabase> {
   if (dbPromise) return dbPromise;
   dbPromise = new Promise((resolve, reject) => {
-    if (typeof indexedDB === 'undefined') {
-      reject(new Error('IndexedDB unavailable'));
-      return;
+    try {
+      if (typeof indexedDB === 'undefined') {
+        dbPromise = null;
+        reject(new Error('IndexedDB unavailable'));
+        return;
+      }
+      const req = indexedDB.open(DB_NAME, DB_VERSION);
+      req.onupgradeneeded = () => {
+        const db = req.result;
+        if (!db.objectStoreNames.contains(STORE_HISTORY)) {
+          const hist = db.createObjectStore(STORE_HISTORY, { keyPath: 'id' });
+          hist.createIndex('createdAt', 'createdAt', { unique: false });
+        }
+        if (!db.objectStoreNames.contains(STORE_FAVOURITES)) {
+          db.createObjectStore(STORE_FAVOURITES, { keyPath: 'word' });
+        }
+        if (!db.objectStoreNames.contains(STORE_DEFINITIONS)) {
+          db.createObjectStore(STORE_DEFINITIONS, { keyPath: 'word' });
+        }
+      };
+      req.onsuccess = () => resolve(req.result);
+      req.onerror = () => {
+        dbPromise = null;
+        reject(req.error || new Error('Failed to open IndexedDB'));
+      };
+      req.onblocked = () => {
+        dbPromise = null;
+        reject(new Error('IndexedDB open request was blocked'));
+      };
+    } catch (err) {
+      dbPromise = null;
+      reject(err instanceof Error ? err : new Error('IndexedDB unavailable'));
     }
-    const req = indexedDB.open(DB_NAME, DB_VERSION);
-    req.onupgradeneeded = () => {
-      const db = req.result;
-      if (!db.objectStoreNames.contains(STORE_HISTORY)) {
-        const hist = db.createObjectStore(STORE_HISTORY, { keyPath: 'id' });
-        hist.createIndex('createdAt', 'createdAt', { unique: false });
-      }
-      if (!db.objectStoreNames.contains(STORE_FAVOURITES)) {
-        db.createObjectStore(STORE_FAVOURITES, { keyPath: 'word' });
-      }
-      if (!db.objectStoreNames.contains(STORE_DEFINITIONS)) {
-        db.createObjectStore(STORE_DEFINITIONS, { keyPath: 'word' });
-      }
-    };
-    req.onsuccess = () => resolve(req.result);
-    req.onerror = () => reject(req.error || new Error('Failed to open IndexedDB'));
   });
   return dbPromise;
 }

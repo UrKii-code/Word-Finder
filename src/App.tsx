@@ -25,7 +25,11 @@ import {
   savePuzzleHistoryRecord,
   saveSettings,
 } from './services/storage.ts';
-import { createThumbnailDataUrl } from './services/imageProcessing.ts';
+import {
+  createThumbnailDataUrl,
+  readFileAsDataUrl,
+  validateImageFile,
+} from './services/imageProcessing.ts';
 import { solverClient } from './engine/solverClient.ts';
 import { createLevel89Board } from './engine/hexGeometry.ts';
 import { useOnlineStatus } from './hooks/useOnlineStatus.ts';
@@ -83,7 +87,6 @@ export default function App() {
   const [draftPuzzle, setDraftPuzzle] = useState<PuzzleInput>(() =>
     createEmptyPuzzle(loadSettings().defaultGameMode)
   );
-  const [autoTrigger, setAutoTrigger] = useState<'camera' | 'upload' | null>(null);
 
   const [solvedPuzzle, setSolvedPuzzle] = useState<PuzzleInput | null>(null);
   const [solveOutput, setSolveOutput] = useState<SolveOutput | null>(null);
@@ -131,14 +134,39 @@ export default function App() {
     setDraftPuzzle(createEmptyPuzzle(mode));
   };
 
-  const openScanner = (trigger: 'camera' | 'upload' | null = null, mode = selectedMode) => {
+  const openScanner = (mode = selectedMode) => {
     setDraftPuzzle((prev) =>
       prev.gameMode === mode && prev.letters.length > 0 ? prev : createEmptyPuzzle(mode)
     );
     setSelectedMode(mode);
-    setAutoTrigger(trigger);
     setActiveTab('scanner');
     setSolveError(null);
+  };
+
+  const handleHomeImageSelected = async (file: File) => {
+    const err = validateImageFile(file);
+    if (err) {
+      setSolveError(err);
+      setActiveTab('scanner');
+      return;
+    }
+    try {
+      const dataUrl = await readFileAsDataUrl(file);
+      setDraftPuzzle((prev) => {
+        const base = prev.gameMode === selectedMode ? prev : createEmptyPuzzle(selectedMode);
+        return {
+          ...base,
+          imageDataUrl: dataUrl,
+          recognitionConfidence: undefined,
+          recognitionEngine: undefined,
+        };
+      });
+      setSolveError(null);
+      setActiveTab('scanner');
+    } catch (e) {
+      setSolveError(e instanceof Error ? e.message : 'Could not read selected image.');
+      setActiveTab('scanner');
+    }
   };
 
   const handleSolve = async (puzzle: PuzzleInput, overrides: Partial<UserSettings> = {}) => {
@@ -310,7 +338,7 @@ export default function App() {
           <div className="flex items-center shrink-0">
             <button
               type="button"
-              onClick={() => openScanner(null)}
+              onClick={() => openScanner()}
               className="px-4 py-2 rounded-xl bg-blue-600 hover:bg-blue-500 text-white text-xs font-semibold transition-colors whitespace-nowrap shrink-0 min-h-[38px]"
             >
               Scan Game
@@ -333,10 +361,9 @@ export default function App() {
             recentModes={recentModes}
             history={history}
             onSelectMode={handleSelectMode}
-            onScanGame={() => openScanner(null)}
-            onTakePhoto={() => openScanner('camera')}
-            onUploadScreenshot={() => openScanner('upload')}
-            onManualInput={() => openScanner(null)}
+            onScanGame={() => openScanner()}
+            onImageFileSelected={handleHomeImageSelected}
+            onManualInput={() => openScanner()}
             onLoadSample={handleLoadSample}
             onOpenHistoryRecord={handleOpenHistoryRecord}
             onViewAllHistory={() => setActiveTab('history')}
@@ -347,8 +374,6 @@ export default function App() {
           <ScannerView
             initialPuzzle={draftPuzzle}
             settings={settings}
-            autoTrigger={autoTrigger}
-            onAutoTriggerConsumed={() => setAutoTrigger(null)}
             onSolve={handleSolve}
             isSolving={isSolving}
           />

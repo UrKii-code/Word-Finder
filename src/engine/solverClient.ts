@@ -12,6 +12,17 @@ interface PendingRequest {
   reject: (err: Error) => void;
 }
 
+function getBaseUrl(): string {
+  const raw = typeof import.meta !== 'undefined' && import.meta.env?.BASE_URL
+    ? import.meta.env.BASE_URL
+    : '/';
+  if (raw.startsWith('http://') || raw.startsWith('https://')) {
+    return raw.endsWith('/') ? raw : `${raw}/`;
+  }
+  const withLeading = raw.startsWith('/') ? raw : `/${raw}`;
+  return withLeading.endsWith('/') ? withLeading : `${withLeading}/`;
+}
+
 class SolverClient {
   private worker: Worker | null = null;
   private nextId = 1;
@@ -34,7 +45,9 @@ class SolverClient {
         }
       };
       this.worker.onerror = (err) => {
-        const message = err.message || 'Solver background thread encountered an error.';
+        const message =
+          err.message ||
+          'Word solver background thread failed to load. Try refreshing the page.';
         for (const [, entry] of this.pending) {
           entry.reject(new Error(message));
         }
@@ -47,11 +60,35 @@ class SolverClient {
   }
 
   private request<T>(payload: Record<string, unknown>): Promise<T> {
-    const worker = this.getWorker();
+    let worker: Worker;
+    try {
+      worker = this.getWorker();
+    } catch (err) {
+      return Promise.reject(
+        new Error(
+          err instanceof Error
+            ? `Could not start word solver: ${err.message}`
+            : 'Could not start word solver background worker.'
+        )
+      );
+    }
+
     const id = this.nextId++;
+    const baseUrl = getBaseUrl();
     return new Promise<T>((resolve, reject) => {
       this.pending.set(id, { resolve, reject });
-      worker.postMessage({ ...payload, id });
+      try {
+        worker.postMessage({ ...payload, id, baseUrl });
+      } catch (err) {
+        this.pending.delete(id);
+        reject(
+          new Error(
+            err instanceof Error
+              ? `Could not communicate with word solver: ${err.message}`
+              : 'Could not communicate with word solver.'
+          )
+        );
+      }
     });
   }
 

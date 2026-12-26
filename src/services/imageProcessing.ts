@@ -1,4 +1,16 @@
-export const SUPPORTED_IMAGE_TYPES = ['image/jpeg', 'image/png', 'image/webp'];
+export const SUPPORTED_IMAGE_TYPES = [
+  'image/jpeg',
+  'image/jpg',
+  'image/png',
+  'image/webp',
+  'image/gif',
+  'image/bmp',
+  'image/heic',
+  'image/heif',
+  'image/avif',
+];
+
+const SUPPORTED_EXT_RE = /\.(jpe?g|png|webp|gif|bmp|heic|heif|avif)$/i;
 
 export interface NormalizedCropRect {
   /** Normalized 0..1 coordinates relative to image dimensions */
@@ -9,11 +21,15 @@ export interface NormalizedCropRect {
 }
 
 export function validateImageFile(file: File): string | null {
-  if (!SUPPORTED_IMAGE_TYPES.includes(file.type)) {
-    return 'Unsupported file type. Please choose a JPG, PNG, or WebP image.';
+  const mime = (file.type || '').toLowerCase();
+  const isImageMime = mime.startsWith('image/') && !mime.includes('svg');
+  const isKnownExt = SUPPORTED_EXT_RE.test(file.name || '');
+
+  if (!isImageMime && !isKnownExt) {
+    return 'Unsupported file type. Please choose a photo or screenshot (JPG, PNG, WebP, or camera image).';
   }
-  if (file.size > 12 * 1024 * 1024) {
-    return 'Image file is larger than 12 MB. Please choose a smaller screenshot or photo.';
+  if (file.size > 20 * 1024 * 1024) {
+    return 'Image file is larger than 20 MB. Please choose a smaller screenshot or photo.';
   }
   return null;
 }

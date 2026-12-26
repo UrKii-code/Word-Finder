@@ -26,8 +26,7 @@ interface HomeViewProps {
   history: PuzzleHistoryRecord[];
   onSelectMode: (mode: GameMode) => void;
   onScanGame: () => void;
-  onTakePhoto: () => void;
-  onUploadScreenshot: () => void;
+  onImageFileSelected: (file: File) => void;
   onManualInput: () => void;
   onLoadSample: (sample: SamplePuzzle) => void;
   onOpenHistoryRecord: (record: PuzzleHistoryRecord) => void;
@@ -81,8 +80,7 @@ export const HomeView: React.FC<HomeViewProps> = ({
   history,
   onSelectMode,
   onScanGame,
-  onTakePhoto,
-  onUploadScreenshot,
+  onImageFileSelected,
   onManualInput,
   onLoadSample,
   onOpenHistoryRecord,
@@ -97,7 +95,7 @@ export const HomeView: React.FC<HomeViewProps> = ({
         <div className="lg:col-span-7 flex flex-col justify-center rounded-3xl bg-white dark:bg-[#111a2e] border border-slate-200 dark:border-slate-800 p-6 sm:p-8">
           <div className="flex items-center gap-3 mb-5">
             <img
-              src="/icon.svg"
+              src={`${import.meta.env.BASE_URL}icon.svg`}
               alt="Word Finder AI logo"
               className="w-11 h-11 rounded-xl shrink-0"
               referrerPolicy="no-referrer"
@@ -139,22 +137,43 @@ export const HomeView: React.FC<HomeViewProps> = ({
           </div>
 
           <div className="mt-4 grid grid-cols-2 gap-3">
-            <button
-              type="button"
-              onClick={onTakePhoto}
-              className="inline-flex items-center justify-center gap-2 px-4 py-3 rounded-xl border border-slate-200 dark:border-slate-700/80 hover:bg-slate-50 dark:hover:bg-slate-800/70 text-sm font-medium text-slate-700 dark:text-slate-200 transition min-h-[48px]"
+            <label
+              htmlFor="home-native-camera"
+              className="cursor-pointer inline-flex items-center justify-center gap-2 px-4 py-3 rounded-xl border border-slate-200 dark:border-slate-700/80 hover:bg-slate-50 dark:hover:bg-slate-800/70 text-sm font-medium text-slate-700 dark:text-slate-200 transition min-h-[48px] select-none"
             >
               <Camera className="w-4 h-4 text-blue-600 dark:text-blue-400 shrink-0" />
               <span>Take Photo</span>
-            </button>
-            <button
-              type="button"
-              onClick={onUploadScreenshot}
-              className="inline-flex items-center justify-center gap-2 px-4 py-3 rounded-xl border border-slate-200 dark:border-slate-700/80 hover:bg-slate-50 dark:hover:bg-slate-800/70 text-sm font-medium text-slate-700 dark:text-slate-200 transition min-h-[48px]"
+              <input
+                id="home-native-camera"
+                type="file"
+                accept="image/*"
+                capture="environment"
+                className="sr-only"
+                onChange={(e) => {
+                  const file = e.target.files?.[0];
+                  if (file) onImageFileSelected(file);
+                  e.target.value = '';
+                }}
+              />
+            </label>
+            <label
+              htmlFor="home-upload-image"
+              className="cursor-pointer inline-flex items-center justify-center gap-2 px-4 py-3 rounded-xl border border-slate-200 dark:border-slate-700/80 hover:bg-slate-50 dark:hover:bg-slate-800/70 text-sm font-medium text-slate-700 dark:text-slate-200 transition min-h-[48px] select-none"
             >
               <Upload className="w-4 h-4 text-purple-600 dark:text-purple-400 shrink-0" />
               <span>Upload Screenshot</span>
-            </button>
+              <input
+                id="home-upload-image"
+                type="file"
+                accept="image/*"
+                className="sr-only"
+                onChange={(e) => {
+                  const file = e.target.files?.[0];
+                  if (file) onImageFileSelected(file);
+                  e.target.value = '';
+                }}
+              />
+            </label>
           </div>
         </div>
 

@@ -13,6 +13,7 @@ import {
   Sparkles,
   Trash2,
   Upload,
+  Video,
   X,
 } from 'lucide-react';
 import {
@@ -43,8 +44,6 @@ import { HexBoardEditor } from './HexBoardVisual.tsx';
 interface ScannerViewProps {
   initialPuzzle: PuzzleInput;
   settings: UserSettings;
-  autoTrigger?: 'camera' | 'upload' | null;
-  onAutoTriggerConsumed: () => void;
   onSolve: (puzzle: PuzzleInput, overrides: Partial<UserSettings>) => void;
   isSolving: boolean;
 }
@@ -88,8 +87,6 @@ function resizeGrid(prev: string[][], rows: number, cols: number): string[][] {
 export const ScannerView: React.FC<ScannerViewProps> = ({
   initialPuzzle,
   settings,
-  autoTrigger,
-  onAutoTriggerConsumed,
   onSolve,
   isSolving,
 }) => {
@@ -117,6 +114,7 @@ export const ScannerView: React.FC<ScannerViewProps> = ({
   const [imageDataUrl, setImageDataUrl] = useState<string | undefined>(initialPuzzle.imageDataUrl);
   const [showCropper, setShowCropper] = useState(false);
   const [showCamera, setShowCamera] = useState(false);
+  const [cameraReady, setCameraReady] = useState(false);
   const [cameraError, setCameraError] = useState<string | null>(null);
 
   const [aiAvailable, setAiAvailable] = useState<boolean | null>(null);
@@ -149,8 +147,6 @@ export const ScannerView: React.FC<ScannerViewProps> = ({
 
   const [isDragging, setIsDragging] = useState(false);
 
-  const uploadInputRef = useRef<HTMLInputElement | null>(null);
-  const cameraInputRef = useRef<HTMLInputElement | null>(null);
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const streamRef = useRef<MediaStream | null>(null);
 
@@ -212,68 +208,135 @@ export const ScannerView: React.FC<ScannerViewProps> = ({
     };
   }, []);
 
-  useEffect(() => {
-    if (autoTrigger === 'upload') {
-      uploadInputRef.current?.click();
-      onAutoTriggerConsumed();
-    } else if (autoTrigger === 'camera') {
-      openCamera();
-      onAutoTriggerConsumed();
-    }
-  }, [autoTrigger]);
-
-  // Clean up camera stream on unmount
-  useEffect(() => {
-    return () => stopCamera();
-  }, []);
-
   const stopCamera = () => {
     if (streamRef.current) {
-      streamRef.current.getTracks().forEach((t) => t.stop());
+      streamRef.current.getTracks().forEach((t) => {
+        try {
+          t.stop();
+        } catch {
+          // Ignore stop errors
+        }
+      });
       streamRef.current = null;
     }
+    if (videoRef.current) {
+      videoRef.current.srcObject = null;
+    }
+    setCameraReady(false);
     setShowCamera(false);
   };
 
-  const openCamera = async () => {
+  // Stop camera stream on unmount, pagehide, or when switching away from the browser tab
+  useEffect(() => {
+    const handleVisibility = () => {
+      if (document.hidden) stopCamera();
+    };
+    const handlePageHide = () => stopCamera();
+    document.addEventListener('visibilitychange', handleVisibility);
+    window.addEventListener('pagehide', handlePageHide);
+    return () => {
+      document.removeEventListener('visibilitychange', handleVisibility);
+      window.removeEventListener('pagehide', handlePageHide);
+      stopCamera();
+    };
+  }, []);
+
+  const openLiveCamera = async () => {
     setCameraError(null);
-    if (!navigator.mediaDevices?.getUserMedia) {
-      cameraInputRef.current?.click();
+
+    if (typeof window !== 'undefined' && !window.isSecureContext) {
+      setCameraError(
+        'Live camera preview requires a secure HTTPS connection. Tap "Take Photo" to use your device\'s native camera instead.'
+      );
       return;
     }
+
+    if (!navigator.mediaDevices || typeof navigator.mediaDevices.getUserMedia !== 'function') {
+      setCameraError(
+        'Live camera preview is not supported in this browser. Tap "Take Photo" to open your device\'s native camera.'
+      );
+      return;
+    }
+
+    stopCamera();
     try {
       const stream = await navigator.mediaDevices.getUserMedia({
-        video: { facingMode: { ideal: 'environment' } },
+        video: {
+          facingMode: { ideal: 'environment' },
+          width: { ideal: 1920 },
+          height: { ideal: 1080 },
+        },
         audio: false,
       });
       streamRef.current = stream;
+      setCameraReady(false);
       setShowCamera(true);
       requestAnimationFrame(() => {
-        if (videoRef.current) {
-          videoRef.current.srcObject = stream;
-          videoRef.current.play().catch(() => {});
-        }
+        const video = videoRef.current;
+        if (!video) return;
+        video.srcObject = stream;
+        video.onloadedmetadata = () => {
+          setCameraReady(true);
+          video.play().catch(() => {
+            setCameraError(
+              'Camera preview could not start automatically. Tap "Take Photo" to use your native camera.'
+            );
+            stopCamera();
+          });
+        };
       });
-    } catch {
-      // Fallback cleanly to native file capture on denied/unsupported environments
-      setCameraError('Live camera access was unavailable. Opening photo picker instead.');
-      cameraInputRef.current?.click();
+    } catch (err) {
+      stopCamera();
+      const name = err instanceof DOMException ? err.name : '';
+      if (name === 'NotAllowedError' || name === 'PermissionDeniedError') {
+        setCameraError(
+          'Camera permission was denied. Allow camera access in browser settings, or tap "Take Photo" to use your native camera.'
+        );
+      } else if (name === 'NotFoundError' || name === 'DevicesNotFoundError') {
+        setCameraError(
+          'No camera was found on this device. You can upload a screenshot instead.'
+        );
+      } else if (name === 'NotReadableError' || name === 'TrackStartError') {
+        setCameraError(
+          'The camera is currently in use by another app or unavailable. Close other camera apps or use "Take Photo" below.'
+        );
+      } else if (name === 'OverconstrainedError') {
+        setCameraError(
+          'Rear camera constraints could not be satisfied. Tap "Take Photo" to use your native camera.'
+        );
+      } else if (name === 'SecurityError') {
+        setCameraError(
+          'Camera access was blocked by browser security rules. Tap "Take Photo" to use your native camera.'
+        );
+      } else {
+        setCameraError(
+          'Live camera could not be opened on this device. Tap "Take Photo" to use your native camera.'
+        );
+      }
     }
   };
 
   const captureFromCamera = () => {
     const video = videoRef.current;
-    if (!video || video.videoWidth === 0) return;
+    if (!video || video.videoWidth === 0 || video.videoHeight === 0) {
+      setCameraError('Camera frame is not ready yet. Wait a moment and try capturing again.');
+      return;
+    }
     const canvas = document.createElement('canvas');
     canvas.width = video.videoWidth;
     canvas.height = video.videoHeight;
     const ctx = canvas.getContext('2d');
-    if (!ctx) return;
+    if (!ctx) {
+      setCameraError('Could not capture image from camera. Try using "Take Photo" instead.');
+      stopCamera();
+      return;
+    }
     ctx.drawImage(video, 0, 0, canvas.width, canvas.height);
     const dataUrl = canvas.toDataURL('image/jpeg', 0.92);
     stopCamera();
     setImageDataUrl(dataUrl);
     setScanError(null);
+    setCameraError(null);
     setRecognition(null);
   };
 
@@ -288,6 +351,7 @@ export const ScannerView: React.FC<ScannerViewProps> = ({
       const dataUrl = await readFileAsDataUrl(file);
       setImageDataUrl(dataUrl);
       setScanError(null);
+      setCameraError(null);
       setRecognition(null);
     } catch (e) {
       setScanError(e instanceof Error ? e.message : 'Failed to load image.');
@@ -325,9 +389,12 @@ export const ScannerView: React.FC<ScannerViewProps> = ({
       setTargetWordLength(res.targetWordLength);
       setCustomTargetInput(res.targetWordLength > 8 ? String(res.targetWordLength) : '');
     }
-    if (res.gameMode === 'hex-sliding' && res.hexBoard && res.hexBoard.tiles.length > 0) {
-      setHexBoard(res.hexBoard);
-      setLetters(res.hexBoard.tiles.map((t) => t.letter).join(''));
+    if (res.gameMode === 'hex-sliding') {
+      if (res.hexBoard && res.hexBoard.tiles.length > 0) {
+        setHexBoard(res.hexBoard);
+        setLetters(res.hexBoard.tiles.map((t) => t.letter).join(''));
+      }
+      // Preserve existing hexagonal layout when OCR cannot supply tile coordinates
       return;
     }
     if (res.gameMode === 'boggle' || res.gameMode === 'word-search') {
@@ -375,24 +442,31 @@ export const ScannerView: React.FC<ScannerViewProps> = ({
     if (!imageDataUrl) return;
     setIsScanning(true);
     setScanError(null);
-    setScanStage('Starting local OCR...');
+    setScanStage('Loading OCR engine');
     setScanProgress(5);
+    let succeeded = false;
     try {
       const res = await scanImageWithLocalOCR(imageDataUrl, gameMode, (status, pct) => {
         setScanStage(status);
         setScanProgress(pct);
       });
+      succeeded = true;
+      setScanStage('Scan completed');
+      setScanProgress(100);
       applyRecognitionResult(res);
     } catch (e) {
+      setScanStage('Scan failed');
+      setScanProgress(0);
       setScanError(
         e instanceof Error
-          ? `Local OCR failed: ${e.message}. You can still edit or type the letters manually.`
-          : 'Local OCR failed. Please enter the letters manually.'
+          ? `Scan failed: ${e.message}`
+          : 'Scan failed. Please enter or edit the letters manually.'
       );
     } finally {
       setIsScanning(false);
-      setScanStage('');
-      setScanProgress(0);
+      if (!succeeded) {
+        setScanProgress(0);
+      }
     }
   };
 
@@ -530,23 +604,23 @@ export const ScannerView: React.FC<ScannerViewProps> = ({
 
   return (
     <div className="animate-enter space-y-6">
-      {/* Hidden file inputs */}
+      {/* Direct native camera & image picker inputs (triggered directly by <label> taps on Android) */}
       <input
-        ref={uploadInputRef}
+        id="scanner-upload-image"
         type="file"
-        accept="image/jpeg,image/png,image/webp"
-        className="hidden"
+        accept="image/*"
+        className="sr-only"
         onChange={(e) => {
           handleFileSelected(e.target.files?.[0]);
           e.target.value = '';
         }}
       />
       <input
-        ref={cameraInputRef}
+        id="scanner-native-camera"
         type="file"
-        accept="image/jpeg,image/png,image/webp"
+        accept="image/*"
         capture="environment"
-        className="hidden"
+        className="sr-only"
         onChange={(e) => {
           handleFileSelected(e.target.files?.[0]);
           e.target.value = '';
@@ -591,16 +665,31 @@ export const ScannerView: React.FC<ScannerViewProps> = ({
                     src={imageDataUrl}
                     alt="Uploaded word game preview"
                     className="max-h-[340px] w-auto object-contain"
+                    onError={() => {
+                      setScanError(
+                        'This image format could not be decoded by your browser (for example HEIC on older Android browsers). Please save or share as JPG, PNG, or WebP and try again.'
+                      );
+                    }}
                   />
                 </div>
 
                 {/* Image editing toolbar */}
-                <div className="grid grid-cols-4 gap-2">
+                <div className="grid grid-cols-5 gap-1.5 sm:gap-2">
+                  <label
+                    htmlFor={isScanning ? undefined : 'scanner-native-camera'}
+                    className={`cursor-pointer inline-flex flex-col items-center justify-center gap-1 px-1.5 py-2.5 rounded-xl bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-[11px] sm:text-xs font-medium text-slate-800 dark:text-slate-100 min-h-[48px] select-none ${
+                      isScanning ? 'opacity-50 pointer-events-none' : ''
+                    }`}
+                    title="Take another photo"
+                  >
+                    <Camera className="w-4 h-4 shrink-0" />
+                    <span>Retake</span>
+                  </label>
                   <button
                     type="button"
                     onClick={() => setShowCropper(true)}
                     disabled={isScanning}
-                    className="inline-flex flex-col sm:flex-row items-center justify-center gap-1.5 px-2 py-2.5 rounded-xl bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-xs font-medium text-slate-800 dark:text-slate-100 min-h-[44px] disabled:opacity-50"
+                    className="inline-flex flex-col items-center justify-center gap-1 px-1.5 py-2.5 rounded-xl bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-[11px] sm:text-xs font-medium text-slate-800 dark:text-slate-100 min-h-[48px] disabled:opacity-50"
                   >
                     <Crop className="w-4 h-4 shrink-0" />
                     <span>Crop</span>
@@ -609,29 +698,32 @@ export const ScannerView: React.FC<ScannerViewProps> = ({
                     type="button"
                     onClick={handleRotate}
                     disabled={isScanning}
-                    className="inline-flex flex-col sm:flex-row items-center justify-center gap-1.5 px-2 py-2.5 rounded-xl bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-xs font-medium text-slate-800 dark:text-slate-100 min-h-[44px] disabled:opacity-50"
+                    className="inline-flex flex-col items-center justify-center gap-1 px-1.5 py-2.5 rounded-xl bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-[11px] sm:text-xs font-medium text-slate-800 dark:text-slate-100 min-h-[48px] disabled:opacity-50"
                   >
                     <RotateCw className="w-4 h-4 shrink-0" />
                     <span>Rotate</span>
                   </button>
-                  <button
-                    type="button"
-                    onClick={() => uploadInputRef.current?.click()}
-                    disabled={isScanning}
-                    className="inline-flex flex-col sm:flex-row items-center justify-center gap-1.5 px-2 py-2.5 rounded-xl bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-xs font-medium text-slate-800 dark:text-slate-100 min-h-[44px] disabled:opacity-50"
+                  <label
+                    htmlFor={isScanning ? undefined : 'scanner-upload-image'}
+                    className={`cursor-pointer inline-flex flex-col items-center justify-center gap-1 px-1.5 py-2.5 rounded-xl bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-[11px] sm:text-xs font-medium text-slate-800 dark:text-slate-100 min-h-[48px] select-none ${
+                      isScanning ? 'opacity-50 pointer-events-none' : ''
+                    }`}
                   >
                     <RefreshCw className="w-4 h-4 shrink-0" />
                     <span>Replace</span>
-                  </button>
+                  </label>
                   <button
                     type="button"
                     onClick={() => {
                       setImageDataUrl(undefined);
                       setScanError(null);
+                      setCameraError(null);
                       setRecognition(null);
+                      setScanStage('');
+                      setScanProgress(0);
                     }}
                     disabled={isScanning}
-                    className="inline-flex flex-col sm:flex-row items-center justify-center gap-1.5 px-2 py-2.5 rounded-xl bg-slate-100 hover:bg-red-50 dark:bg-slate-800 dark:hover:bg-red-950/40 text-xs font-medium text-slate-700 hover:text-red-600 dark:text-slate-300 dark:hover:text-red-300 min-h-[44px] disabled:opacity-50"
+                    className="inline-flex flex-col items-center justify-center gap-1 px-1.5 py-2.5 rounded-xl bg-slate-100 hover:bg-red-50 dark:bg-slate-800 dark:hover:bg-red-950/40 text-[11px] sm:text-xs font-medium text-slate-700 hover:text-red-600 dark:text-slate-300 dark:hover:text-red-300 min-h-[48px] disabled:opacity-50"
                   >
                     <Trash2 className="w-4 h-4 shrink-0" />
                     <span>Remove</span>
@@ -642,43 +734,51 @@ export const ScannerView: React.FC<ScannerViewProps> = ({
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
                   <button
                     type="button"
-                    onClick={handleScanWithAI}
+                    onClick={handleScanWithLocalOCR}
                     disabled={isScanning}
                     className="inline-flex items-center justify-center gap-2 px-4 py-3 rounded-xl bg-blue-600 hover:bg-blue-500 text-white text-sm font-semibold transition min-h-[48px] disabled:opacity-60"
                   >
                     {isScanning ? (
                       <Loader2 className="w-4 h-4 animate-spin shrink-0" />
                     ) : (
-                      <Sparkles className="w-4 h-4 shrink-0" />
+                      <ScanLine className="w-4 h-4 shrink-0" />
                     )}
-                    <span>Scan with AI Vision</span>
+                    <span>Local OCR</span>
                   </button>
                   <button
                     type="button"
-                    onClick={handleScanWithLocalOCR}
-                    disabled={isScanning}
-                    className="inline-flex items-center justify-center gap-2 px-4 py-3 rounded-xl border border-slate-300 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-800 dark:text-slate-100 text-sm font-semibold transition min-h-[48px] disabled:opacity-60"
+                    onClick={handleScanWithAI}
+                    disabled={isScanning || aiAvailable === false}
+                    className="inline-flex items-center justify-center gap-2 px-4 py-3 rounded-xl border border-slate-300 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-800 dark:text-slate-100 text-sm font-semibold transition min-h-[48px] disabled:opacity-50"
                   >
-                    <ScanLine className="w-4 h-4 shrink-0" />
-                    <span>Local OCR</span>
+                    <Sparkles className="w-4 h-4 shrink-0" />
+                    <span>Scan with AI Vision</span>
                   </button>
                 </div>
 
                 {aiAvailable === false && (
                   <p className="text-xs text-amber-700 dark:text-amber-300 leading-relaxed">
-                    Server AI vision is currently unavailable. Use Local OCR for offline letter detection or edit the tiles manually.
+                    AI Vision requires a backend server and is unavailable on static hosting. Use <strong>Local OCR</strong> for client-side scanning, or edit the tiles manually.
                   </p>
                 )}
 
-                {isScanning && (
+                {(isScanning || scanStage === 'Scan completed' || scanStage === 'Scan failed') && (
                   <div className="space-y-1.5 pt-1">
                     <div className="flex items-center justify-between text-xs text-slate-600 dark:text-slate-300">
-                      <span className="capitalize truncate">{scanStage || 'Recognizing letters...'}</span>
+                      <span className="truncate font-medium">
+                        {scanStage || 'Recognizing letters'}
+                      </span>
                       <span className="font-mono tabular-nums">{scanProgress}%</span>
                     </div>
                     <div className="h-2 rounded-full bg-slate-200 dark:bg-slate-800 overflow-hidden">
                       <div
-                        className="h-full bg-gradient-to-r from-blue-500 to-purple-500 transition-all duration-200"
+                        className={`h-full transition-all duration-200 ${
+                          scanStage === 'Scan failed'
+                            ? 'bg-red-500'
+                            : scanStage === 'Scan completed'
+                              ? 'bg-emerald-500'
+                              : 'bg-gradient-to-r from-blue-500 to-purple-500'
+                        }`}
                         style={{ width: `${scanProgress}%` }}
                       />
                     </div>
@@ -686,7 +786,7 @@ export const ScannerView: React.FC<ScannerViewProps> = ({
                 )}
               </div>
             ) : (
-              <div className="py-10 px-4 text-center space-y-4">
+              <div className="py-8 px-3 text-center space-y-4">
                 <div className="mx-auto w-14 h-14 rounded-2xl bg-slate-100 dark:bg-slate-800 flex items-center justify-center text-blue-600 dark:text-blue-400">
                   <ScanLine className="w-7 h-7" />
                 </div>
@@ -695,34 +795,51 @@ export const ScannerView: React.FC<ScannerViewProps> = ({
                     Upload or capture a puzzle
                   </h2>
                   <p className="text-xs text-slate-500 dark:text-slate-400 max-w-xs mx-auto">
-                    Supports JPG, PNG, and WebP screenshots or camera photos. Or skip straight to typing letters on the right.
+                    Use your device camera, open a live preview, or upload a screenshot (JPG, PNG, WebP, or camera image).
                   </p>
                 </div>
                 <div className="flex flex-col sm:flex-row gap-2.5 justify-center pt-1">
-                  <button
-                    type="button"
-                    onClick={openCamera}
-                    className="inline-flex items-center justify-center gap-2 px-5 py-3 rounded-xl bg-blue-600 hover:bg-blue-500 text-white text-sm font-semibold min-h-[48px]"
+                  <label
+                    htmlFor="scanner-native-camera"
+                    className="cursor-pointer inline-flex items-center justify-center gap-2 px-5 py-3 rounded-xl bg-blue-600 hover:bg-blue-500 text-white text-sm font-semibold min-h-[48px] select-none"
                   >
                     <Camera className="w-4 h-4 shrink-0" />
                     <span>Take Photo</span>
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => uploadInputRef.current?.click()}
-                    className="inline-flex items-center justify-center gap-2 px-5 py-3 rounded-xl bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-900 dark:text-slate-100 text-sm font-semibold min-h-[48px]"
+                  </label>
+                  <label
+                    htmlFor="scanner-upload-image"
+                    className="cursor-pointer inline-flex items-center justify-center gap-2 px-5 py-3 rounded-xl bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-900 dark:text-slate-100 text-sm font-semibold min-h-[48px] select-none"
                   >
                     <Upload className="w-4 h-4 shrink-0" />
                     <span>Upload Image</span>
+                  </label>
+                </div>
+                <div className="pt-0.5">
+                  <button
+                    type="button"
+                    onClick={openLiveCamera}
+                    className="inline-flex items-center justify-center gap-1.5 text-xs font-medium text-blue-600 dark:text-blue-400 hover:underline min-h-[36px] px-2"
+                  >
+                    <Video className="w-3.5 h-3.5 shrink-0" />
+                    <span>Open Live Camera Preview</span>
                   </button>
                 </div>
               </div>
             )}
 
             {cameraError && (
-              <div className="mt-3 p-3 rounded-xl bg-amber-50 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-800/70 text-xs text-amber-800 dark:text-amber-200 flex items-start gap-2">
-                <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
-                <span>{cameraError}</span>
+              <div className="mt-3 p-3 rounded-xl bg-amber-50 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-800/70 text-xs text-amber-800 dark:text-amber-200 space-y-2">
+                <div className="flex items-start gap-2">
+                  <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
+                  <span>{cameraError}</span>
+                </div>
+                <label
+                  htmlFor="scanner-native-camera"
+                  className="cursor-pointer inline-flex items-center gap-1.5 px-3 py-2 rounded-lg bg-amber-600 hover:bg-amber-500 text-white font-semibold min-h-[38px] select-none"
+                >
+                  <Camera className="w-3.5 h-3.5 shrink-0" />
+                  <span>Open Native Camera</span>
+                </label>
               </div>
             )}
 
@@ -1155,13 +1272,33 @@ export const ScannerView: React.FC<ScannerViewProps> = ({
               className="max-h-full max-w-full object-contain"
             />
           </div>
-          <div className="py-5 px-4 bg-slate-950 flex items-center justify-center">
-            <button
-              type="button"
-              onClick={captureFromCamera}
-              className="w-16 h-16 rounded-full bg-white border-4 border-blue-500 active:scale-95 transition shadow-lg"
-              aria-label="Capture photo"
-            />
+          <div className="py-5 px-4 bg-slate-950 flex flex-col items-center justify-center gap-2.5">
+            {!cameraReady && (
+              <span className="text-xs text-slate-400">Starting camera preview…</span>
+            )}
+            <div className="flex items-center justify-center gap-6">
+              <label
+                htmlFor="scanner-native-camera"
+                onClick={stopCamera}
+                className="cursor-pointer px-3.5 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-white text-xs font-medium min-h-[40px] inline-flex items-center"
+              >
+                Native Camera
+              </label>
+              <button
+                type="button"
+                onClick={captureFromCamera}
+                disabled={!cameraReady}
+                className="w-16 h-16 rounded-full bg-white border-4 border-blue-500 active:scale-95 transition shadow-lg disabled:opacity-40"
+                aria-label="Capture photo"
+              />
+              <button
+                type="button"
+                onClick={stopCamera}
+                className="px-3.5 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-200 text-xs font-medium min-h-[40px]"
+              >
+                Cancel
+              </button>
+            </div>
           </div>
         </div>
       )}
