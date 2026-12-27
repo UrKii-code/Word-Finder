@@ -369,4 +369,60 @@ describe('Crop coordinate accuracy and AI Vision messaging', () => {
     fillRect(lTile, 44, 74, 36, 12, 32, 36, 44); // horizontal foot
     expect(isIsolatedVerticalBarGlyph(lTile, { bbox: { x: 0, y: 0, width: 120, height: 120 } }, 0.19)).toBe(false);
   });
+
+  it('detects all 18 tightly-cropped hex tiles over a bright orange sunset to dark navy gradient background', () => {
+    const width = 420;
+    const height = 430;
+    const data = new Uint8ClampedArray(width * height * 4);
+    const buf: PixelBuffer = { width, height, data };
+
+    // Bright orange/red sunset at top fading smoothly into dark navy-purple at bottom
+    for (let y = 0; y < height; y++) {
+      const t = y / (height - 1);
+      const r = Math.round(225 * (1 - t) + 36 * t);
+      const g = Math.round(92 * (1 - t) + 42 * t);
+      const b = Math.round(48 * (1 - t) + 86 * t);
+      for (let x = 0; x < width; x++) {
+        const i = (y * width + x) * 4;
+        data[i] = r;
+        data[i + 1] = g;
+        data[i + 2] = b;
+        data[i + 3] = 255;
+      }
+    }
+
+    const columns = [
+      ['T', 'S', 'N', 'O'],
+      ['A', 'L', 'I'],
+      ['X', 'L', 'K', 'S'],
+      ['I', 'A', 'H'],
+      ['B', 'M', 'K', 'E'],
+    ];
+    const radius = 44;
+    const colPitch = 1.5 * radius;
+    const rowPitch = Math.sqrt(3) * radius;
+    const startX = width / 2 - 2 * colPitch;
+    const startY = 66;
+
+    for (let c = 0; c < columns.length; c++) {
+      const colOffset = c % 2 === 1 ? 0.5 : 0;
+      for (let r = 0; r < columns[c].length; r++) {
+        const cx = startX + c * colPitch;
+        const cy = startY + (r + colOffset) * rowPitch;
+        // Cool white/lavender hex border shadow + bright face
+        drawFlatTopHex(buf, cx, cy, radius - 1, 130, 138, 175);
+        drawFlatTopHex(buf, cx, cy, radius - 4, 224, 222, 238);
+        fillRect(buf, cx - 9, cy - 13, 18, 26, 38, 42, 54);
+      }
+    }
+
+    // Small brown decorative vertex icons sitting on tile corners
+    fillRect(buf, startX + 2.35 * colPitch, startY + 0.55 * rowPitch, 18, 18, 92, 58, 42);
+    fillRect(buf, startX + 4.05 * colPitch, startY + 0.9 * rowPitch, 18, 18, 92, 58, 42);
+    fillRect(buf, startX + 1.25 * colPitch, startY + 2.05 * rowPitch, 18, 18, 92, 58, 42);
+
+    const detection = detectHexTilesFromPixels(buf);
+    expect(detection.tiles.length).toBe(18);
+    expect(detection.columns).toBe(5);
+  });
 });

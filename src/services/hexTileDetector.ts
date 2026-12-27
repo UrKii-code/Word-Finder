@@ -689,6 +689,68 @@ export function assignHexColumnsAndRows(
 }
 
 /**
+ * 4-neighbor 1-pixel morphological erosion: cleanly breaks thin 1-2px bright
+ * bridges between touching hexagons without shrinking tiles out of their size bucket.
+ */
+function erodeMask(src: Uint8Array, width: number, height: number): Uint8Array {
+  const out = new Uint8Array(src.length);
+  for (let y = 1; y < height - 1; y++) {
+    const row = y * width;
+    for (let x = 1; x < width - 1; x++) {
+      const i = row + x;
+      if (
+        src[i] &&
+        src[i - 1] &&
+        src[i + 1] &&
+        src[i - width] &&
+        src[i + width]
+      ) {
+        out[i] = 1;
+      }
+    }
+  }
+  return out;
+}
+
+/**
+ * Computes fast O(W*H) local box mean luminance via an integral image so
+ * bright-to-dark gradient backgrounds (e.g. sunset sky over dark ground)
+ * still expose every tile cleanly relative to its own neighborhood.
+ */
+function computeLocalMeanLuma(gray: Uint8Array, width: number, height: number, radius: number): Uint8Array {
+  const stride = width + 1;
+  const integral = new Int32Array(stride * (height + 1));
+
+  for (let y = 0; y < height; y++) {
+    let rowSum = 0;
+    const gRow = y * width;
+    const iRow = (y + 1) * stride;
+    const pRow = y * stride;
+    for (let x = 0; x < width; x++) {
+      rowSum += gray[gRow + x];
+      integral[iRow + x + 1] = integral[pRow + x + 1] + rowSum;
+    }
+  }
+
+  const mean = new Uint8Array(width * height);
+  for (let y = 0; y < height; y++) {
+    const y0 = Math.max(0, y - radius);
+    const y1 = Math.min(height, y + radius + 1);
+    const r0 = y0 * stride;
+    const r1 = y1 * stride;
+    const outRow = y * width;
+    for (let x = 0; x < width; x++) {
+      const x0 = Math.max(0, x - radius);
+      const x1 = Math.min(width, x + radius + 1);
+      const area = (x1 - x0) * (y1 - y0);
+      const sum = integral[r1 + x1] - integral[r0 + x1] - integral[r1 + x0] + integral[r0 + x0];
+      mean[outRow + x] = Math.round(sum / Math.max(1, area));
+    }
+  }
+  return mean;
+}
+
+/**
  * Detects playable flat-top hexagonal tiles in an image PixelBuffer while
  * excluding disconnected UI elements (ads, titles, level badges, buttons, answer slots).
  */
@@ -710,6 +772,8 @@ export function detectHexTilesFromPixels(src: PixelBuffer): HexBoardDetectionRes
 
   const bg = estimateBackgroundColor(buffer);
   const gray = new Uint8Array(total);
+  const minCh = new Uint8Array(total);
+  const satArr = new Uint8Array(total);
   const distArr = new Float32Array(total);
 
   for (let i = 0; i < total; i++) {
@@ -718,15 +782,51 @@ export function detectHexTilesFromPixels(src: PixelBuffer): HexBoardDetectionRes
     const g = data[p + 1];
     const b = data[p + 2];
     gray[i] = Math.round(luma(r, g, b));
+    const mn = Math.min(r, g, b);
+    const mx = Math.max(r, g, b);
+    minCh[i] = mn;
+    satArr[i] = mx - mn;
     distArr[i] = colorDist(r, g, b, bg.r, bg.g, bg.b);
   }
 
   const grad = computeSobelMagnitude(gray, width, height);
+  const localRadius = Math.max(20, Math.round(Math.min(width, height) * 0.14));
+  const localMean = computeLocalMeanLuma(gray, width, height, localRadius);
 
-  // Build complementary segmentation masks to cover light/dark/colored hex game themes
-  const masks: Array<{ name: string; mask: Uint8Array }> = [];
+  // Build complementary segmentation masks to cover light/dark/colored/gradient hex game themes
+  const masks: Array<{ name: string; mask: Uint8Array; padPx?: number }> = [];
 
-  // 1) Bright tiles on darker/colored backdrop
+  // 1) Saturation-aware neutral bright tiles (isolates white/cream/cool-tinted hex tiles
+  //    cleanly against ANY colorful sunset, wood, sky, or gradient background!)
+  for (const cfg of [
+    { name: 'neutral-bright', minFloor: 138, maxSat: 68, maxGrad: 42, erode: false },
+    { name: 'neutral-bright-strict', minFloor: 150, maxSat: 58, maxGrad: 32, erode: false },
+    { name: 'neutral-bright-eroded', minFloor: 132, maxSat: 72, maxGrad: 48, erode: true },
+  ]) {
+    const mask = new Uint8Array(total);
+    for (let i = 0; i < total; i++) {
+      if (minCh[i] >= cfg.minFloor && satArr[i] <= cfg.maxSat && grad[i] < cfg.maxGrad) {
+        mask[i] = 1;
+      }
+    }
+    if (cfg.erode) {
+      masks.push({ name: cfg.name, mask: erodeMask(mask, width, height), padPx: 1 });
+    } else {
+      masks.push({ name: cfg.name, mask });
+    }
+  }
+
+  // 2) Local-adaptive bright tiles (immune to dark-to-bright vertical gradients across the board)
+  {
+    const mask = new Uint8Array(total);
+    for (let i = 0; i < total; i++) {
+      if (gray[i] > localMean[i] + 18 && grad[i] < 42) mask[i] = 1;
+    }
+    masks.push({ name: 'local-adaptive-bright', mask });
+    masks.push({ name: 'local-adaptive-eroded', mask: erodeMask(mask, width, height), padPx: 1 });
+  }
+
+  // 3) Global bright tiles on darker/colored backdrop
   {
     const mask = new Uint8Array(total);
     const thresh = bg.luma + 28;
@@ -736,7 +836,7 @@ export function detectHexTilesFromPixels(src: PixelBuffer): HexBoardDetectionRes
     masks.push({ name: 'bright-tiles', mask });
   }
 
-  // 2) Edge-separated bright tiles (splits touching cream/white hexes along their dark borders)
+  // 4) Edge-separated bright tiles (splits touching cream/white hexes along their dark borders)
   {
     const mask = new Uint8Array(total);
     const thresh = bg.luma + 22;
@@ -746,7 +846,7 @@ export function detectHexTilesFromPixels(src: PixelBuffer): HexBoardDetectionRes
     masks.push({ name: 'edge-bright-tiles', mask });
   }
 
-  // 3) Color distance from background (works for saturated blue/green/yellow/wooden tiles)
+  // 5) Color distance from background (works for saturated blue/green/yellow/wooden tiles)
   for (const distThresh of [42, 68]) {
     const mask = new Uint8Array(total);
     for (let i = 0; i < total; i++) {
@@ -755,7 +855,7 @@ export function detectHexTilesFromPixels(src: PixelBuffer): HexBoardDetectionRes
     masks.push({ name: `color-dist-${distThresh}`, mask });
   }
 
-  // 4) Darker/colored tiles on a bright/white background
+  // 6) Darker/colored tiles on a bright/white background
   if (bg.luma > 130) {
     const mask = new Uint8Array(total);
     const thresh = bg.luma - 28;
@@ -765,7 +865,7 @@ export function detectHexTilesFromPixels(src: PixelBuffer): HexBoardDetectionRes
     masks.push({ name: 'dark-tiles', mask });
   }
 
-  // 5) Strong color-distance without edge carving (for thin-stroked flat screenshots)
+  // 7) Strong color-distance without edge carving (for thin-stroked flat screenshots)
   {
     const mask = new Uint8Array(total);
     for (let i = 0; i < total; i++) {
@@ -775,11 +875,13 @@ export function detectHexTilesFromPixels(src: PixelBuffer): HexBoardDetectionRes
   }
 
   let best: ScoredCluster | null = null;
-  for (const { name, mask } of masks) {
+  let bestPadPx = 0;
+  for (const { name, mask, padPx = 0 } of masks) {
     const blobs = extractTileBlobs(mask, width, height);
     const candidate = findBestClusterInBlobs(blobs, width, height, name);
     if (candidate && (!best || candidate.score > best.score)) {
       best = candidate;
+      bestPadPx = padPx;
     }
   }
 
@@ -796,18 +898,24 @@ export function detectHexTilesFromPixels(src: PixelBuffer): HexBoardDetectionRes
   }
 
   // Map winning cluster blobs back to original full-resolution pixel coordinates
-  const fullTiles = best.blobs.map((b) => ({
-    cx: b.cx * scaleX,
-    cy: b.cy * scaleY,
-    bbox: {
-      x: Math.max(0, Math.round(b.minX * scaleX)),
-      y: Math.max(0, Math.round(b.minY * scaleY)),
-      width: Math.max(1, Math.round(b.width * scaleX)),
-      height: Math.max(1, Math.round(b.height * scaleY)),
-    },
-    solidity: b.solidity,
-    area: b.area * scaleX * scaleY,
-  }));
+  const fullTiles = best.blobs.map((b) => {
+    const x0 = Math.max(0, b.minX - bestPadPx);
+    const y0 = Math.max(0, b.minY - bestPadPx);
+    const x1 = Math.min(width - 1, b.maxX + bestPadPx);
+    const y1 = Math.min(height - 1, b.maxY + bestPadPx);
+    return {
+      cx: b.cx * scaleX,
+      cy: b.cy * scaleY,
+      bbox: {
+        x: Math.max(0, Math.round(x0 * scaleX)),
+        y: Math.max(0, Math.round(y0 * scaleY)),
+        width: Math.max(1, Math.round((x1 - x0 + 1) * scaleX)),
+        height: Math.max(1, Math.round((y1 - y0 + 1) * scaleY)),
+      },
+      solidity: b.solidity,
+      area: b.area * scaleX * scaleY,
+    };
+  });
 
   const { tiles, columns } = assignHexColumnsAndRows(fullTiles);
 
