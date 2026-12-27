@@ -677,7 +677,8 @@ export const HexBoardEditor: React.FC<HexBoardEditorProps> = ({ board, onChange 
 
           {board.tiles.map((tile) => {
             const isSelected = tile.id === selectedTileId;
-            const isLowConf = tile.confidence !== undefined && tile.confidence < 0.75;
+            const isUnknown = tile.letter === '?';
+            const isLowConf = isUnknown || (tile.confidence !== undefined && tile.confidence < 0.65);
             return (
               <g
                 key={tile.id}
@@ -781,6 +782,7 @@ export const HexBoardEditor: React.FC<HexBoardEditorProps> = ({ board, onChange 
               id="hex-tile-letter-input"
               type="text"
               value={selectedTile.letter}
+              onFocus={(e) => e.currentTarget.select()}
               onChange={(e) => updateSelectedLetter(e.target.value)}
               maxLength={2}
               autoCapitalize="characters"

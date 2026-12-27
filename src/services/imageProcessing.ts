@@ -100,15 +100,35 @@ export async function rotateImageDataUrl(dataUrl: string, degrees = 90): Promise
   return canvas.toDataURL('image/jpeg', 0.9);
 }
 
+export function computePixelCropBounds(
+  imageWidth: number,
+  imageHeight: number,
+  rect: NormalizedCropRect
+): { sx: number; sy: number; sw: number; sh: number } {
+  const safeW = Math.max(1, Math.round(imageWidth));
+  const safeH = Math.max(1, Math.round(imageHeight));
+  const x = Math.max(0, Math.min(1, Number.isFinite(rect.x) ? rect.x : 0));
+  const y = Math.max(0, Math.min(1, Number.isFinite(rect.y) ? rect.y : 0));
+  const w = Math.max(0.01, Math.min(1 - x, Number.isFinite(rect.width) ? rect.width : 1));
+  const h = Math.max(0.01, Math.min(1 - y, Number.isFinite(rect.height) ? rect.height : 1));
+
+  const sx = Math.max(0, Math.min(safeW - 1, Math.round(x * safeW)));
+  const sy = Math.max(0, Math.min(safeH - 1, Math.round(y * safeH)));
+  const sw = Math.max(1, Math.min(safeW - sx, Math.round(w * safeW)));
+  const sh = Math.max(1, Math.min(safeH - sy, Math.round(h * safeH)));
+  return { sx, sy, sw, sh };
+}
+
 export async function cropImageDataUrl(
   dataUrl: string,
   rect: NormalizedCropRect
 ): Promise<string> {
   const img = await loadImageElement(dataUrl);
-  const sx = Math.max(0, Math.min(img.width - 1, Math.round(rect.x * img.width)));
-  const sy = Math.max(0, Math.min(img.height - 1, Math.round(rect.y * img.height)));
-  const sw = Math.max(16, Math.min(img.width - sx, Math.round(rect.width * img.width)));
-  const sh = Math.max(16, Math.min(img.height - sy, Math.round(rect.height * img.height)));
+  const { sx, sy, sw, sh } = computePixelCropBounds(
+    img.naturalWidth || img.width,
+    img.naturalHeight || img.height,
+    rect
+  );
 
   const canvas = document.createElement('canvas');
   canvas.width = sw;
@@ -116,8 +136,10 @@ export async function cropImageDataUrl(
   const ctx = canvas.getContext('2d');
   if (!ctx) throw new Error('Canvas rendering context unavailable.');
 
+  ctx.fillStyle = '#ffffff';
+  ctx.fillRect(0, 0, sw, sh);
   ctx.drawImage(img, sx, sy, sw, sh, 0, 0, sw, sh);
-  return canvas.toDataURL('image/jpeg', 0.92);
+  return canvas.toDataURL('image/png');
 }
 
 export async function createThumbnailDataUrl(dataUrl: string, maxEdge = 240): Promise<string> {

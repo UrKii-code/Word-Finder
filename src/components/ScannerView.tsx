@@ -12,6 +12,7 @@ import {
   ScanLine,
   Sparkles,
   Trash2,
+  Undo2,
   Upload,
   Video,
   X,
@@ -32,6 +33,7 @@ import {
   type NormalizedCropRect,
 } from '../services/imageProcessing.ts';
 import {
+  AI_UNAVAILABLE_PAGES_MESSAGE,
   checkAiAvailability,
   scanImageWithGemini,
   scanImageWithLocalOCR,
@@ -112,6 +114,9 @@ export const ScannerView: React.FC<ScannerViewProps> = ({
   const [showBulkPaste, setShowBulkPaste] = useState(false);
 
   const [imageDataUrl, setImageDataUrl] = useState<string | undefined>(initialPuzzle.imageDataUrl);
+  const [originalImageDataUrl, setOriginalImageDataUrl] = useState<string | undefined>(
+    initialPuzzle.imageDataUrl
+  );
   const [showCropper, setShowCropper] = useState(false);
   const [showCamera, setShowCamera] = useState(false);
   const [cameraReady, setCameraReady] = useState(false);
@@ -178,6 +183,7 @@ export const ScannerView: React.FC<ScannerViewProps> = ({
       setGrid(initialPuzzle.grid.length > 0 ? initialPuzzle.grid : [initialPuzzle.letters.split('')]);
     }
     setImageDataUrl(initialPuzzle.imageDataUrl);
+    setOriginalImageDataUrl(initialPuzzle.imageDataUrl);
     setScanError(null);
     if (initialPuzzle.recognitionEngine) {
       setRecognition({
@@ -335,6 +341,7 @@ export const ScannerView: React.FC<ScannerViewProps> = ({
     const dataUrl = canvas.toDataURL('image/jpeg', 0.92);
     stopCamera();
     setImageDataUrl(dataUrl);
+    setOriginalImageDataUrl(dataUrl);
     setScanError(null);
     setCameraError(null);
     setRecognition(null);
@@ -350,6 +357,7 @@ export const ScannerView: React.FC<ScannerViewProps> = ({
     try {
       const dataUrl = await readFileAsDataUrl(file);
       setImageDataUrl(dataUrl);
+      setOriginalImageDataUrl(dataUrl);
       setScanError(null);
       setCameraError(null);
       setRecognition(null);
@@ -369,17 +377,42 @@ export const ScannerView: React.FC<ScannerViewProps> = ({
     }
   };
 
-  const handleApplyCrop = async (rect: NormalizedCropRect) => {
-    if (!imageDataUrl) return;
+  const handleApplyCrop = async (rect: NormalizedCropRect, sourceUrl?: string) => {
+    const base = sourceUrl ?? imageDataUrl;
+    if (!base) return;
     try {
-      const cropped = await cropImageDataUrl(imageDataUrl, rect);
+      const cropped = await cropImageDataUrl(base, rect);
       setImageDataUrl(cropped);
       setShowCropper(false);
       setScanError(null);
+      setRecognition(null);
     } catch {
       setShowCropper(false);
       setScanError('Could not crop image.');
     }
+  };
+
+  const handleApplyCropAndScan = async (rect: NormalizedCropRect, sourceUrl?: string) => {
+    const base = sourceUrl ?? imageDataUrl;
+    if (!base) return;
+    try {
+      const cropped = await cropImageDataUrl(base, rect);
+      setImageDataUrl(cropped);
+      setShowCropper(false);
+      setScanError(null);
+      setRecognition(null);
+      await runLocalOCR(cropped);
+    } catch {
+      setShowCropper(false);
+      setScanError('Could not crop image for scanning.');
+    }
+  };
+
+  const handleRestoreOriginalImage = () => {
+    if (!originalImageDataUrl) return;
+    setImageDataUrl(originalImageDataUrl);
+    setScanError(null);
+    setRecognition(null);
   };
 
   const applyRecognitionResult = (res: RecognitionResult) => {
@@ -438,15 +471,14 @@ export const ScannerView: React.FC<ScannerViewProps> = ({
     }
   };
 
-  const handleScanWithLocalOCR = async () => {
-    if (!imageDataUrl) return;
+  const runLocalOCR = async (targetUrl: string) => {
     setIsScanning(true);
     setScanError(null);
-    setScanStage('Loading OCR engine');
+    setScanStage(gameMode === 'hex-sliding' ? 'Detecting hexagonal tiles' : 'Loading OCR engine');
     setScanProgress(5);
     let succeeded = false;
     try {
-      const res = await scanImageWithLocalOCR(imageDataUrl, gameMode, (status, pct) => {
+      const res = await scanImageWithLocalOCR(targetUrl, gameMode, (status, pct) => {
         setScanStage(status);
         setScanProgress(pct);
       });
@@ -459,8 +491,8 @@ export const ScannerView: React.FC<ScannerViewProps> = ({
       setScanProgress(0);
       setScanError(
         e instanceof Error
-          ? `Scan failed: ${e.message}`
-          : 'Scan failed. Please enter or edit the letters manually.'
+          ? e.message
+          : 'Scan failed. Please crop tightly around the playable board or edit tiles manually.'
       );
     } finally {
       setIsScanning(false);
@@ -468,6 +500,11 @@ export const ScannerView: React.FC<ScannerViewProps> = ({
         setScanProgress(0);
       }
     }
+  };
+
+  const handleScanWithLocalOCR = async () => {
+    if (!imageDataUrl) return;
+    await runLocalOCR(imageDataUrl);
   };
 
   const switchMode = (nextMode: GameMode) => {
@@ -716,6 +753,7 @@ export const ScannerView: React.FC<ScannerViewProps> = ({
                     type="button"
                     onClick={() => {
                       setImageDataUrl(undefined);
+                      setOriginalImageDataUrl(undefined);
                       setScanError(null);
                       setCameraError(null);
                       setRecognition(null);
@@ -730,8 +768,29 @@ export const ScannerView: React.FC<ScannerViewProps> = ({
                   </button>
                 </div>
 
+                {originalImageDataUrl && originalImageDataUrl !== imageDataUrl && (
+                  <button
+                    type="button"
+                    onClick={handleRestoreOriginalImage}
+                    disabled={isScanning}
+                    className="w-full inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-xl bg-slate-100 hover:bg-slate-200 dark:bg-slate-800/80 dark:hover:bg-slate-700 text-xs font-medium text-slate-700 dark:text-slate-200 min-h-[38px] disabled:opacity-50"
+                  >
+                    <Undo2 className="w-3.5 h-3.5 shrink-0" />
+                    <span>Restore original image</span>
+                  </button>
+                )}
+
                 {/* Recognition triggers */}
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                  <button
+                    type="button"
+                    onClick={() => setShowCropper(true)}
+                    disabled={isScanning}
+                    className="inline-flex items-center justify-center gap-2 px-4 py-3 rounded-xl bg-purple-600 hover:bg-purple-500 text-white text-sm font-semibold transition min-h-[48px] disabled:opacity-60"
+                  >
+                    <Crop className="w-4 h-4 shrink-0" />
+                    <span>Crop and Scan</span>
+                  </button>
                   <button
                     type="button"
                     onClick={handleScanWithLocalOCR}
@@ -745,20 +804,24 @@ export const ScannerView: React.FC<ScannerViewProps> = ({
                     )}
                     <span>Local OCR</span>
                   </button>
-                  <button
-                    type="button"
-                    onClick={handleScanWithAI}
-                    disabled={isScanning || aiAvailable === false}
-                    className="inline-flex items-center justify-center gap-2 px-4 py-3 rounded-xl border border-slate-300 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-800 dark:text-slate-100 text-sm font-semibold transition min-h-[48px] disabled:opacity-50"
-                  >
-                    <Sparkles className="w-4 h-4 shrink-0" />
-                    <span>Scan with AI Vision</span>
-                  </button>
                 </div>
+
+                <button
+                  type="button"
+                  onClick={handleScanWithAI}
+                  disabled={isScanning || aiAvailable === false}
+                  title={aiAvailable === false ? AI_UNAVAILABLE_PAGES_MESSAGE : 'Scan with AI Vision'}
+                  className="w-full inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl border border-slate-300 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-800 dark:text-slate-100 text-xs sm:text-sm font-semibold transition min-h-[44px] disabled:opacity-50 disabled:cursor-not-allowed"
+                >
+                  <Sparkles className="w-4 h-4 shrink-0" />
+                  <span>
+                    {aiAvailable === false ? 'AI Vision (Unavailable)' : 'Scan with AI Vision'}
+                  </span>
+                </button>
 
                 {aiAvailable === false && (
                   <p className="text-xs text-amber-700 dark:text-amber-300 leading-relaxed">
-                    AI Vision requires a backend server and is unavailable on static hosting. Use <strong>Local OCR</strong> for client-side scanning, or edit the tiles manually.
+                    {AI_UNAVAILABLE_PAGES_MESSAGE}
                   </p>
                 )}
 
@@ -844,16 +907,30 @@ export const ScannerView: React.FC<ScannerViewProps> = ({
             )}
 
             {scanError && (
-              <div className="mt-3 p-3 rounded-xl bg-red-50 dark:bg-red-950/30 border border-red-200 dark:border-red-800/70 text-xs text-red-700 dark:text-red-300 flex items-start gap-2">
-                <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
-                <span>{scanError}</span>
+              <div className="mt-3 p-3 rounded-xl bg-red-50 dark:bg-red-950/30 border border-red-200 dark:border-red-800/70 text-xs text-red-700 dark:text-red-300 space-y-2">
+                <div className="flex items-start gap-2">
+                  <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
+                  <span>{scanError}</span>
+                </div>
+                {imageDataUrl && (
+                  <div className="flex flex-wrap gap-2 pl-6">
+                    <button
+                      type="button"
+                      onClick={() => setShowCropper(true)}
+                      className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-red-600 hover:bg-red-500 text-white font-semibold min-h-[34px]"
+                    >
+                      <Crop className="w-3.5 h-3.5" />
+                      <span>Crop and Scan</span>
+                    </button>
+                  </div>
+                )}
               </div>
             )}
 
             {recognition && !scanError && (
               <div className="mt-4 pt-3 border-t border-slate-100 dark:border-slate-800 flex items-start gap-2.5 text-xs text-slate-600 dark:text-slate-300">
                 <CheckCircle2 className="w-4 h-4 text-emerald-500 shrink-0 mt-0.5" />
-                <div className="space-y-0.5">
+                <div className="space-y-1">
                   <div className="font-medium text-slate-900 dark:text-white">
                     {recognition.engine === 'gemini-vision'
                       ? 'Detected by AI Vision'
@@ -867,6 +944,19 @@ export const ScannerView: React.FC<ScannerViewProps> = ({
                       </span>
                     )}
                   </div>
+                  {recognition.detectedTileCount !== undefined && (
+                    <div className="flex flex-wrap gap-x-3 gap-y-0.5 font-mono text-[11px] tabular-nums text-slate-500 dark:text-slate-400">
+                      <span>{recognition.detectedTileCount} tiles detected</span>
+                      {recognition.boardColumns !== undefined && (
+                        <span>{recognition.boardColumns} cols</span>
+                      )}
+                      {recognition.uncertainCount !== undefined && recognition.uncertainCount > 0 && (
+                        <span className="text-amber-600 dark:text-amber-400 font-semibold">
+                          {recognition.uncertainCount} uncertain
+                        </span>
+                      )}
+                    </div>
+                  )}
                   {recognition.notes && (
                     <p className="text-slate-500 dark:text-slate-400 leading-relaxed">
                       {recognition.notes}
@@ -1244,7 +1334,11 @@ export const ScannerView: React.FC<ScannerViewProps> = ({
       {showCropper && imageDataUrl && (
         <ImageCropperModal
           imageUrl={imageDataUrl}
+          originalImageUrl={originalImageDataUrl}
+          defaultToHexBoard={isHexMode}
           onApply={handleApplyCrop}
+          onApplyAndScan={handleApplyCropAndScan}
+          onRestoreOriginal={handleRestoreOriginalImage}
           onCancel={() => setShowCropper(false)}
         />
       )}

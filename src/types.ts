@@ -57,6 +57,10 @@ export interface RecognitionResult {
   positions: RecognitionPosition[];
   hexBoard?: HexBoardData;
   targetWordLength?: number | null;
+  detectedTileCount?: number;
+  uncertainCount?: number;
+  uncertainTileIds?: string[];
+  boardColumns?: number;
   confidence: number;
   notes: string;
   engine: 'gemini-vision' | 'local-ocr' | 'manual';
